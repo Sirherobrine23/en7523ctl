@@ -106,6 +106,7 @@ function an7523_sync_to_kernel() {
 
 	git branch -a | sed 's|*| |g' | grep -v 'remotes/origin' | CUT_STRING | grep -v '_backup' | while IFS= read -r kernel_branch; do
 		git checkout "$kernel_branch"
+		git branch --set-upstream-to="origin/$kernel_branch" "$kernel_branch"
 		git reset --hard "remotes/origin/$kernel_branch"
 		git pull
 		echo
@@ -169,8 +170,11 @@ function export_an7523_patch() {
 		rm -rf "${temp_folder}"
 	done
 	rm -rf "/tmp/airoha"
-}
 
+	echo "Openwrt refresh patcher"
+	cd -- $(git -C "$output" rev-parse --show-toplevel)
+	make target/linux/refresh && git add -A
+}
 
 function sort_patches() {
 	ls 2>/dev/null | grep -E '^[0-9]+(-[0-9]+)?' | sort -t '-' -k 1,1n -k 2,2n
@@ -178,7 +182,7 @@ function sort_patches() {
 
 # 0 == From main kernel with format-patch, 1 == Openwrt patchers
 PATCHER_SOURCE=0
-IGNORE_GENERIC=1
+IGNORE_GENERIC=0
 
 function main() {
 	if [[ ! -d "$BACKPORT_KERNEL_PATH" ]]; then
