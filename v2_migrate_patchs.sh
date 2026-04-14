@@ -1,15 +1,34 @@
 #!/bin/bash
-ROOT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+ROOT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && cd .. && pwd )
 cd "$ROOT_DIR"
-echo Script dir: $ROOT_DIR
+echo Root dir: $ROOT_DIR
 
-NEW_KERNEL=new_linux
-OLD_KERNEL=linux
+# Repositories
+KERNEL_REPOSITORY=https://sirherobrine23.com.br/airoha_an7523/kernel.git
+KERNEL_REPOSITORY_UPSTREAM=https://github.com/gregkh/linux.git
+
+# Paths
+MAIN_KERNEL=linux
+BACKPORT_KERNEL=linux_backport
 OPENWRT=openwrt
 
-GIT_REPO=https://sirherobrine23.com.br/airoha_en7523/kernel.git
-KERNEL_VERSION=6.12
-KERNEL_REVISIOn=80
+OPENWRT_PATH="$ROOT_DIR/${OPENWRT}"
+MAIN_KERNEL_PATH="$ROOT_DIR/${MAIN_KERNEL}"
+BACKPORT_KERNEL_PATH="$ROOT_DIR/${BACKPORT_KERNEL}"
+PATCHER_PATH="$ROOT_DIR/tmp_patcher"
+
+AN7523_PATCHER_GREPE='airoha_[ae]n7523_'
+alias grep_an7523_patches="grep -E '$AN7523_PATCHER_GREPE'"
+AN7523_BRANCH_PREFIX='airoha_an7523'
+
+function CUT_STRING() {
+	awk '{$1=$1;print}' "$@";
+}
+
+KERNEL_VERSION=$(cat "$OPENWRT_PATH/target/linux/airoha/Makefile" | grep KERNEL_PATCHVER | grep -v TEST | cut -d '=' -f2 | head -1 | CUT_STRING)
+KERNEL_REVISION=$(cat "$OPENWRT_PATH/target/linux/generic/kernel-${KERNEL_VERSION}" | grep "LINUX_VERSION-" | cut -d= -f2 | CUT_STRING)
+KERNEL_VERSION_FULL="${KERNEL_VERSION}${KERNEL_REVISION}"
+echo "Kernel version: v$KERNEL_VERSION_FULL"
 
 function apply_kernel_patch() {
 	local i="$1"
@@ -30,7 +49,7 @@ function apply_kernel_patch() {
 	echo
 
 	echo "Applying ${i} using ${type}: "
-	cat ${i} | git apply -p1 -3
+	git apply -p1 -3 $i
 	if [ $? != 0 ]; then
 		echo
 		echo
@@ -62,12 +81,12 @@ function apply_patch_file_to_branch() {
 	echo
 	echo "Appling patch from $kernel_branch"
 	git switch $kernel_branch || (
-		git switch airoha_en7523
+		git switch airoha_an7523
 		git switch -c $kernel_branch
 	)
 
 	if [[ $reset_branch -eq 1 ]]; then
-		git reset --hard airoha_en7523
+		git reset --hard airoha_an7523
 	fi
 
 	apply_kernel_patch $patch_file
@@ -82,10 +101,10 @@ function apply_patch_file_to_branch() {
 }
 
 function an7523_sync_to_kernel() {
-	cd "$ROOT_DIR/${OLD_KERNEL}"
+	cd "$MAIN_KERNEL_PATH"
 	git fetch -ap
 
-	git branch -a | sed 's|*| |g' | grep -v 'remotes/origin' | awk '{$1=$1;print}' | grep -v '_backup' | while IFS= read -r kernel_branch; do
+	git branch -a | sed 's|*| |g' | grep -v 'remotes/origin' | CUT_STRING | grep -v '_backup' | while IFS= read -r kernel_branch; do
 		git checkout "$kernel_branch"
 		git reset --hard "remotes/origin/$kernel_branch"
 		git pull
@@ -122,19 +141,19 @@ function export_an7523_patch() {
 	fi
 
 	echo Start patch prefix: $((max_patch_num + 1)), Highest: ${highest}
-	find "${output}" -maxdepth 1 -name "[0-9]*-airoha_en7523_*.patch" -print -delete
+	find "${output}" -maxdepth 1 -name "[0-9]*-airoha_[ae]n7523_*.patch" -print -delete
 	for brancher in $(git -C "${kernel}" branch --format='%(refname:short)' | \
-					  grep -E '^airoha_en7523_' | grep -v '_backup')
+					  grep -E '^airoha_[ae]n7523_' | grep -v '_backup')
 	do
-		local clean_branch="${brancher#airoha_en7523_}"
+		local clean_branch="${brancher#airoha_[ae]n7523_}"
 
-		temp_folder="/tmp/airoha/en7523_${brancher}"
+		temp_folder="/tmp/airoha/an7523_${brancher}"
 		rm -rf "${temp_folder}"
 		mkdir -p "${temp_folder}"
 		git -C "${kernel}" format-patch \
 			-s \
 			-o "${temp_folder}" \
-			"airoha_en7523...${brancher}" > /dev/null
+			"airoha_an7523...${brancher}" > /dev/null
 
 		((max_patch_num++))
 		for patch_file in $(ls -v "${temp_folder}"/*.patch 2>/dev/null); do
@@ -144,7 +163,7 @@ function export_an7523_patch() {
 			local commit_msg=$(echo "$original_name" | sed -E 's/^[0-9]+-//')
 			local patch_seq=$(echo "$original_name" | grep -oE '^[0-9]+')
 			patch_seq=$((10#$patch_seq))
-			local new_patch_name="${formatted_num}-${patch_seq}-airoha_en7523_${clean_branch}-${commit_msg}"
+			local new_patch_name="${formatted_num}-${patch_seq}-airoha_an7523_${clean_branch}-${commit_msg}"
 			mv "$patch_file" "${output}/${new_patch_name}"
 		done
 		rm -rf "${temp_folder}"
@@ -152,46 +171,85 @@ function export_an7523_patch() {
 	rm -rf "/tmp/airoha"
 }
 
+
+function sort_patches() {
+	ls 2>/dev/null | grep -E '^[0-9]+(-[0-9]+)?' | sort -t '-' -k 1,1n -k 2,2n
+}
+
+# 0 == From main kernel with format-patch, 1 == Openwrt patchers
+PATCHER_SOURCE=0
+IGNORE_GENERIC=1
+
 function main() {
+	if [[ ! -d "$BACKPORT_KERNEL_PATH" ]]; then
+		echo "Cloning kernel repository..."
+		git clone --depth 1 -b "v${KERNEL_VERSION_FULL}" "${KERNEL_REPOSITORY_UPSTREAM}" "$BACKPORT_KERNEL_PATH"
+	fi
+
 	# Clening worktree
-	cd $NEW_KERNEL
+	cd $BACKPORT_KERNEL_PATH
 	git am --abort
 	git add -A && git stash && git stash drop
 
 	# Apply openwrt patchers
-	if [[ -z "$IGNORE_GENERIC" ]]; then
+	if [[ ! "$IGNORE_GENERIC" -eq 1 ]]; then
 		# Restore tag version
-		git switch -c airoha_en7523 || (
-			git switch airoha_en7523
+		git switch -c airoha_an7523 || (
+			git switch airoha_an7523
 			git reset --hard $(git tag | head -n1)
 		)
 
-		for patchdir in $ROOT_DIR/${OPENWRT}/target/linux/generic/{backport,pending,hack}-${KERNEL_VERSION} $ROOT_DIR/${OPENWRT}/target/linux/airoha/patches-${KERNEL_VERSION}
+		for patchdir in ${OPENWRT_PATH}/target/linux/generic/{backport,pending,hack}-${KERNEL_VERSION} ${OPENWRT_PATH}/target/linux/airoha/patches-${KERNEL_VERSION}
 		do
-			files_patches=$(cd "${patchdir}" && ls 2>/dev/null | grep -E '^[0-9]+(-[0-9]+)?' | sort -t '-' -k 1,1n -k 2,2n)
+			files_patches=$(cd "${patchdir}" && sort_patches)
 			for patch_file in $files_patches
 			do
 				i="${patchdir}/${patch_file}"
+				[[ "$(basename $i | cut -d- -f3)" =~ ^"airoha_an7523_" ]] && continue
 				[[ "$(basename $i | cut -d- -f3)" =~ ^"airoha_en7523_" ]] && continue
 				apply_kernel_patch ${i}
 			done
 		done
-		cp -rf $ROOT_DIR/${OPENWRT}/target/linux/generic/files/* ./
+		cp -rf ${OPENWRT_PATH}/target/linux/generic/files/* ./
 		git add -A && git commit -m "Generic Files"
 	fi
 
-	if [[ "$USE_PATCH_OPENWRT" -eq 1 ]]; then
-		echo "Using en7523 openwrt patchers"
+	if [[ "$PATCHER_SOURCE" -eq 0 ]]; then
+		echo "Migration patcher from linux repo"
 		echo
 
-		patchdir=$ROOT_DIR/${OPENWRT}/target/linux/airoha/patches-${KERNEL_VERSION}
-		files_patches=$(cd "${patchdir}" && ls 2>/dev/null | grep -E '^[0-9]+(-[0-9]+)?' | sort -t '-' -k 1,1n -k 2,2n)
+		[[ -d "$PATCHER_PATH" ]] && rm -rfv "$PATCHER_PATH"
+		mkdir -p "$PATCHER_PATH"
 
-		branches_reset=$(cd "${patchdir}" && ls 2>/dev/null | grep -E '^[0-9]+(-[0-9]+)?' | sort -t '-' -k 1,1n -k 2,2n | cut -d- -f3 | grep airoha_en7523_ | uniq)
+		# Migrate patcher
+		for kernel_branch in $(git -C "$MAIN_KERNEL_PATH" branch -a | sed 's|*| |g' | grep -v 'remotes/origin' | grep airoha_an7523 | tail -n +2 | CUT_STRING) ; do
+			tempFile="$PATCHER_PATH/${kernel_branch}.am"
+			git -C "$MAIN_KERNEL_PATH" format-patch --stdout "airoha_an7523...$kernel_branch" > "$tempFile"
+
+			if [[ $(stat -c%s "$tempFile") -eq 0 ]]; then
+				git switch $kernel_branch || (
+					git switch airoha_an7523
+					git switch -c $kernel_branch
+				)
+				if [[ $reset_branch -eq 1 ]]; then
+					git reset --hard airoha_an7523
+				fi
+				continue
+			fi
+			apply_patch_file_to_branch "$kernel_branch" "$tempFile" 1
+		done
+	elif [[ "$PATCHER_SOURCE" -eq 1 ]]; then
+		echo "Using an7523 openwrt patchers"
+		echo
+
+		patchdir=${OPENWRT_PATH}/target/linux/airoha/patches-${KERNEL_VERSION}
+		files_patches=$(cd "${patchdir}" && sort_patches)
+
+		branches_reset=$(cd "${patchdir}" && sort_patches | cut -d- -f3 | grep -E 'airoha_(a|e)n7523_' | uniq)
 		for branch_name in $branches_reset
 		do
-			(git switch $branch_name && git reset --hard airoha_en7523) || (
-				git switch airoha_en7523
+			(git switch $branch_name && git reset --hard airoha_an7523) || (
+				git switch airoha_an7523
 				git switch -c $branch_name
 			)
 		done
@@ -200,26 +258,18 @@ function main() {
 		do
 			KERNEL_BRANCH="$(basename $patch_file | cut -d- -f3)"
 			i="${patchdir}/${patch_file}"
+			[[ ! "$KERNEL_BRANCH" =~ ^"airoha_an7523_" ]] && continue
 			[[ ! "$KERNEL_BRANCH" =~ ^"airoha_en7523_" ]] && continue
 			apply_patch_file_to_branch "${KERNEL_BRANCH}" "${i}" 0
 		done
 	else
-		echo "Migration patcher from linux repo"
+		echo "Unknown patcher source, skipping patch application"
 		echo
-
-		[[ -d $ROOT_DIR/tmp_patcher ]] && rm -rfv $ROOT_DIR/tmp_patcher
-		mkdir $ROOT_DIR/tmp_patcher
-
-		# Migrate patcher
-		for kernel_branch in $(git -C "$ROOT_DIR/${OLD_KERNEL}" branch -a | sed 's|*| |g' | grep -v 'remotes/origin' | tail -n +2 | awk '{$1=$1;print}') ; do
-			tempFile="$ROOT_DIR/tmp_patcher/${kernel_branch}.am"
-			git -C "$ROOT_DIR/${OLD_KERNEL}" format-patch --stdout "airoha_en7523...$kernel_branch" > "$tempFile"
-			apply_patch_file_to_branch "$kernel_branch" "$tempFile" 1
-		done
+		exit 1
 	fi
 
 	# Update repo
-	git remote set-url origin "${GIT_REPO}"
+	git remote set-url origin "${KERNEL_REPOSITORY}"
 
 	# Remove depth warning on push
 	FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --tag-name-filter cat -- --all
@@ -232,18 +282,18 @@ function main() {
 		an7523_sync_to_kernel
 
 		# -------------- Sync to openwrt --------------
-		export_an7523_patch "$ROOT_DIR/${OLD_KERNEL}" "$ROOT_DIR/${OPENWRT}/target/linux/airoha/patches-${KERNEL_VERSION}"
+		export_an7523_patch "$MAIN_KERNEL_PATH" "${OPENWRT_PATH}/target/linux/airoha/patches-${KERNEL_VERSION}"
 	fi
 }
 
 case "$1" in
 	"export")
 		echo "Exporting the patches..."
-		export_an7523_patch "$ROOT_DIR/${OLD_KERNEL}" "$ROOT_DIR/${OPENWRT}/target/linux/airoha/patches-${KERNEL_VERSION}"
+		export_an7523_patch "$MAIN_KERNEL_PATH" "${OPENWRT_PATH}/target/linux/airoha/patches-${KERNEL_VERSION}"
 		;;
 	"export_new")
 		echo "Exporting the patches..."
-		export_an7523_patch "$ROOT_DIR/${NEW_KERNEL}" "$ROOT_DIR/${OPENWRT}/target/linux/airoha/patches-${KERNEL_VERSION}"
+		export_an7523_patch "$BACKPORT_KERNEL_PATH" "${OPENWRT_PATH}/target/linux/airoha/patches-${KERNEL_VERSION}"
 		;;
 	"sync_kernels")
 		echo "Synchronizing new_linux kernels to linux..."
