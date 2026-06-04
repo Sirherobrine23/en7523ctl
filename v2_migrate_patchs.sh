@@ -28,7 +28,19 @@ function CUT_STRING() {
 KERNEL_VERSION=$(cat "$OPENWRT_PATH/target/linux/airoha/Makefile" | grep KERNEL_PATCHVER | grep -v TEST | cut -d '=' -f2 | head -1 | CUT_STRING)
 KERNEL_REVISION=$(cat "$OPENWRT_PATH/target/linux/generic/kernel-${KERNEL_VERSION}" | grep "LINUX_VERSION-" | cut -d= -f2 | CUT_STRING)
 KERNEL_VERSION_FULL="${KERNEL_VERSION}${KERNEL_REVISION}"
+
+KERNEL_VERSION_TESTING=$(cat "$OPENWRT_PATH/target/linux/airoha/Makefile" | grep KERNEL_TESTING_PATCHVER | cut -d '=' -f2 | head -1 | CUT_STRING)
+KERNEL_REVISION_TESTING=$(cat "$OPENWRT_PATH/target/linux/generic/kernel-${KERNEL_VERSION_TESTING}" | grep "LINUX_VERSION-" | cut -d= -f2 | CUT_STRING)
+KERNEL_VERSION_FULL_TESTING="${KERNEL_VERSION_TESTING}${KERNEL_REVISION_TESTING}"
+
 echo "Kernel version: v$KERNEL_VERSION_FULL"
+if [[ -n "$KERNEL_VERSION_TESTING" ]]; then
+  echo "Migration testing kernel version: v$KERNEL_VERSION_FULL_TESTING"
+  KERNEL_VERSION="$KERNEL_VERSION_TESTING"
+  KERNEL_REVISION="$KERNEL_REVISION_TESTING"
+  KERNEL_VERSION_FULL="$KERNEL_VERSION_FULL_TESTING"
+  echo "Using testing kernel version for migration: v$KERNEL_VERSION_FULL"
+fi
 
 function apply_kernel_patch() {
 	local i="$1"
@@ -95,7 +107,8 @@ function apply_patch_file_to_branch() {
 		echo
 		echo Apply patch manualy
 		echo
-		FILE_PATCH="$patch_file" bash
+		local SHELL_EXEC=${SHELL:-bash}
+		FILE_PATCH="$patch_file" $SHELL_EXEC
 		return $?
 	fi
 }
@@ -205,7 +218,7 @@ function main() {
 			git reset --hard $(git tag | head -n1)
 		)
 
-		for patchdir in ${OPENWRT_PATH}/target/linux/generic/{backport,pending,hack}-${KERNEL_VERSION} ${OPENWRT_PATH}/target/linux/airoha/patches-${KERNEL_VERSION}
+		for patchdir in ${OPENWRT_PATH}/target/linux/generic/{backport,pending,hack}-${KERNEL_VERSION}
 		do
 			files_patches=$(cd "${patchdir}" && sort_patches)
 			for patch_file in $files_patches
@@ -217,6 +230,18 @@ function main() {
 			done
 		done
 		cp -rf ${OPENWRT_PATH}/target/linux/generic/files/* ./
+
+		# Target patchers
+		patchdir="${OPENWRT_PATH}/target/linux/airoha/patches-${KERNEL_VERSION}"
+		files_patches=$(cd "${patchdir}" && sort_patches)
+		for patch_file in $files_patches
+		do
+			i="${patchdir}/${patch_file}"
+			[[ "$(basename $i | cut -d- -f3)" =~ ^"airoha_en7523_" ]] && continue
+			[[ "$(basename $i | cut -d- -f3)" =~ ^"airoha_an7523_" ]] && continue
+			apply_kernel_patch ${i}
+		done
+		
 		git add -A && git commit -m "Generic Files"
 	fi
 
