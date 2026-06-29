@@ -1,0 +1,16 @@
+[Unit]
+Description=EN7523 UART log collector and SSH console
+Documentation=file:%h/.local/share/doc/en7523ctl/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/en7523ctl --config %h/.config/en7523ctl/config.json serve --show-uart-logs
+Restart=on-failure
+RestartSec=3s
+UMask=0027
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,41 @@
+{
+  "migration": {
+    "root_dir": "/mnt/Data/airoha_en7523",
+    "kernel_repository": "https://sirherobrine23.com.br/airoha_en7523/kernel.git",
+    "kernel_repository_upstream": "https://github.com/gregkh/linux.git",
+    "main_kernel": "linux",
+    "backport_kernel": "linux_backport",
+    "openwrt": "openwrt",
+    "patcher_dir": "tmp_patcher",
+    "branch_prefix": "airoha_en7523",
+    "patcher_source": 0,
+    "ignore_generic": false,
+    "push": false,
+    "rewrite_history": false,
+    "manual_shell": true
+  },
+  "daemon": {
+    "listen": "0.0.0.0:2222",
+    "host_key": ".config/en7523ctl/ssh_host_ed25519_key",
+    "authorized_keys": ".ssh/authorized_keys",
+    "user": "serial",
+    "log_dir": ".local/state/en7523ctl",
+    "ring_bytes": 1048576,
+    "reconnect_delay": "3s",
+    "ports": [
+      {
+        "name": "en7523",
+        "device": "/dev/serial/by-id/usb-*_USB_Serial-*",
+        "baud": 115200,
+        "data_bits": 8,
+        "parity": "none",
+        "stop_bits": 1,
+        "read_only": false,
+        "reboot_split": true,
+        "log_file": "{hh}-{mm}_{dd}-{MM}-{yyyy}_en7523_{device}.log",
+        "global_log_file": "{name}_global.log",
+        "read_timeout": "500ms"
+      }
+    ]
+  }
+}

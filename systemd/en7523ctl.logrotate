@@ -1,0 +1,10 @@
+/var/log/en7523ctl/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    su en7523ctl en7523ctl
+}

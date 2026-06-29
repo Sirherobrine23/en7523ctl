@@ -1,0 +1,23 @@
+[Unit]
+Description=EN7523 serial log collector and SSH console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=en7523ctl
+Group=en7523ctl
+SupplementaryGroups=dialout
+LogsDirectory=en7523ctl
+UMask=0027
+ExecStart=/usr/local/bin/en7523ctl --config /etc/en7523ctl/config.json serve --show-uart-logs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/log/en7523ctl
+
+[Install]
+WantedBy=multi-user.target

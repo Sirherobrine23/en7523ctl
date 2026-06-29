@@ -1,0 +1,6 @@
+# config
+config.json
+data/
+
+# bin
+en7523ctl
