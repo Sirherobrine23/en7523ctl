@@ -56,9 +56,6 @@ func sanitizeLogToken(value string) string {
 		case unicode.IsLetter(r), unicode.IsDigit(r), r == '-', r == '_', r == '.':
 			out.WriteRune(r)
 		default:
-			if out := out.String(); len(out) > 1 && out[len(out)-1] == '_' {
-				continue
-			}
 			out.WriteByte('_')
 		}
 	}
@@ -66,9 +63,6 @@ func sanitizeLogToken(value string) string {
 	result := strings.Trim(out.String(), ".")
 	if result == "" || result == ".." {
 		return "unknown"
-	}
-	if last := rune(result[len(result)-1]); !(unicode.IsLetter(last) || unicode.IsDigit(last)) {
-		result = result[:len(result)-1]
 	}
 	return result
 }

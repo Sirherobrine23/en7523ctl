@@ -3,7 +3,6 @@ package xmodem
 import (
 	"bytes"
 	"io"
-	"log"
 )
 
 const SOH byte = 0x01
@@ -166,14 +165,10 @@ func ModemReceive(c io.ReadWriter) ([]byte, error) {
 	oBuffer := make([]byte, 1)
 	dBuffer := make([]byte, LONG_PACKET_PAYLOAD_LEN)
 
-	log.Println("Before")
-
 	// Start Connection
 	if _, err := c.Write([]byte{POLL}); err != nil {
 		return nil, err
 	}
-
-	log.Println("Write Poll")
 
 	// Read Packets
 	for {
@@ -181,7 +176,6 @@ func ModemReceive(c io.ReadWriter) ([]byte, error) {
 			return nil, err
 		}
 		pType := oBuffer[0]
-		log.Println("PType:", pType)
 
 		if pType == EOT {
 			if _, err := c.Write([]byte{ACK}); err != nil {

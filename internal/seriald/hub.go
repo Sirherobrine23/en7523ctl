@@ -219,35 +219,34 @@ func (p *ManagedPort) Write(data []byte) (int, error) {
 	return port.Write(data)
 }
 
+func OpenPort(cfg config.SerialPort) (serial.Port, string, error) {
+	device, err := resolveDevice(cfg.Device)
+	if err != nil {
+		return nil, "", err
+	}
+	mode, err := serialMode(cfg)
+	if err != nil {
+		return nil, "", err
+	}
+	port, err := serial.Open(device, mode)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := port.SetReadTimeout(cfg.ReadTimeout.Duration); err != nil {
+		_ = port.Close()
+		return nil, "", fmt.Errorf("set read timeout: %w", err)
+	}
+	return port, device, nil
+}
+
 func (p *ManagedPort) run(ctx context.Context, delay time.Duration) {
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		device, err := resolveDevice(p.cfg.Device)
+		port, device, err := OpenPort(p.cfg)
 		if err != nil {
 			p.setDisconnected(err)
-			if !sleepContext(ctx, delay) {
-				return
-			}
-			continue
-		}
-		mode, err := serialMode(p.cfg)
-		if err != nil {
-			p.setDisconnected(err)
-			return
-		}
-		port, err := serial.Open(device, mode)
-		if err != nil {
-			p.setDisconnected(err)
-			if !sleepContext(ctx, delay) {
-				return
-			}
-			continue
-		}
-		if err := port.SetReadTimeout(p.cfg.ReadTimeout.Duration); err != nil {
-			_ = port.Close()
-			p.setDisconnected(fmt.Errorf("set read timeout: %w", err))
 			if !sleepContext(ctx, delay) {
 				return
 			}

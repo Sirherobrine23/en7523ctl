@@ -1,27 +1,21 @@
 package ymodem
 
 import (
-	"log"
 	"testing"
-
-	. "github.com/onsi/ginkgo"
-	. "github.com/onsi/gomega"
 )
 
-func TestYMODEM(t *testing.T) {
-	log.SetOutput(GinkgoWriter)
-	RegisterFailHandler(Fail)
-	RunSpecs(t, "YMODEM")
+func TestCRC16(t *testing.T) {
+	t.Run("without constant", func(t *testing.T) {
+		data := []byte{72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100}
+		if got, want := CRC16(data), uint16(39210); got != want {
+			t.Fatalf("CRC16() = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("with constant", func(t *testing.T) {
+		data := []byte{72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100}
+		if got, want := CRC16Constant(data, 13), uint16(43803); got != want {
+			t.Fatalf("CRC16Constant() = %d, want %d", got, want)
+		}
+	})
 }
-
-var _ = Describe("YMODEM", func() {
-	It("should calculate the CRC16 correctly", func() {
-		data := []byte{72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100}
-		Ω(CRC16(data)).Should(Equal(uint16(39210)))
-	})
-
-	It("should calculate the CRC16 with a constant correclty", func() {
-		data := []byte{72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100}
-		Ω(CRC16Constant(data, 13)).Should(Equal(uint16(43803)))
-	})
-})

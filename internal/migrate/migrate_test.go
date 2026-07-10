@@ -118,7 +118,7 @@ func TestExportPatchSeries(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
+		cmd.Env = gitTestEnv()
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, output)
 		}
@@ -247,6 +247,7 @@ func TestApplyKernelPatchUsesGitAM(t *testing.T) {
 	m := New(config.MigrationConfig{})
 	m.Runner.Stdout = io.Discard
 	m.Runner.Stderr = io.Discard
+	m.Runner.Env = gitTestConfigEnv()
 	if err := m.ApplyKernelPatch(ctx, repo, patch); err != nil {
 		t.Fatal(err)
 	}
@@ -267,15 +268,26 @@ func runGitTest(t *testing.T, repo string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=Test",
-		"GIT_AUTHOR_EMAIL=test@example.com",
-		"GIT_COMMITTER_NAME=Test",
-		"GIT_COMMITTER_EMAIL=test@example.com",
-	)
+	cmd.Env = gitTestEnv()
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, output)
 	}
 	return strings.TrimSpace(string(output))
+}
+
+func gitTestEnv() []string {
+	return append(os.Environ(), gitTestConfigEnv()...)
+}
+
+func gitTestConfigEnv() []string {
+	return []string{
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=commit.gpgsign",
+		"GIT_CONFIG_VALUE_0=false",
+	}
 }

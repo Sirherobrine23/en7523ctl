@@ -132,6 +132,7 @@ var app = &cli.Command{
 				return serve(ctx, cfg, c.Bool("show-uart-logs"))
 			},
 		},
+		serialCommand(),
 		{
 			Name:  "keygen",
 			Usage: "generate an Ed25519 SSH host key",

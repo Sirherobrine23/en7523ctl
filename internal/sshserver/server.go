@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -189,7 +190,7 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 	}
 	switch args[0] {
 	case "help", "?":
-		io.WriteString(ch, "Commands:\r\n  list|status                  list serial ports\r\n  tail <name> [bytes]          show in-memory buffered log\r\n  log <name> [bytes]           read current per-boot log\r\n  global-log <name> [bytes]    read append-only log with all UART data\r\n  attach <name>                follow log; Ctrl-C detaches\r\n  console <name>               read/write console; Ctrl-] detaches\r\n  exit                         close shell\r\n")
+		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [bytes]                  read current per-boot log\r\n  global-log <name> [bytes]           read append-only log with all UART data\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name>                      read/write console; Ctrl-] detaches\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM\r\n  xmodem-receive <name> <file>        receive file with XMODEM\r\n  ymodem-send <name> <file> [name]    send file with YMODEM\r\n  ymodem-receive <name> <dir>         receive file with YMODEM\r\n  exit                                close shell\r\n")
 		return 0
 	case "list", "status":
 		for _, name := range s.hub.Names() {
@@ -316,6 +317,103 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 		}
 		defer p.EndConsole()
 		return follow(ctx, ch, input, p, true)
+	case "xmodem-send":
+		if len(args) < 3 || len(args) > 4 {
+			io.WriteString(ch, "usage: xmodem-send <name> <file> [1k]\r\n")
+			return 2
+		}
+		p, ok := s.hub.Port(args[1])
+		if !ok {
+			io.WriteString(ch, "unknown serial port\r\n")
+			return 1
+		}
+		data, err := os.ReadFile(args[2])
+		if err != nil {
+			fmt.Fprintf(ch, "cannot read file: %v\r\n", err)
+			return 1
+		}
+		oneK := len(args) == 4 && strings.EqualFold(args[3], "1k")
+		if len(args) == 4 && !oneK {
+			io.WriteString(ch, "invalid XMODEM mode; use 1k or omit it\r\n")
+			return 2
+		}
+		if err := p.XModemSend(ctx, data, oneK, nil); err != nil {
+			fmt.Fprintf(ch, "xmodem send failed: %v\r\n", err)
+			return 1
+		}
+		fmt.Fprintf(ch, "sent %d bytes\r\n", len(data))
+		return 0
+	case "xmodem-receive":
+		if len(args) != 3 {
+			io.WriteString(ch, "usage: xmodem-receive <name> <file>\r\n")
+			return 2
+		}
+		p, ok := s.hub.Port(args[1])
+		if !ok {
+			io.WriteString(ch, "unknown serial port\r\n")
+			return 1
+		}
+		data, err := p.XModemReceive(ctx)
+		if err != nil {
+			fmt.Fprintf(ch, "xmodem receive failed: %v\r\n", err)
+			return 1
+		}
+		if err := os.WriteFile(args[2], data, 0o644); err != nil {
+			fmt.Fprintf(ch, "cannot write file: %v\r\n", err)
+			return 1
+		}
+		fmt.Fprintf(ch, "received %d bytes into %s\r\n", len(data), args[2])
+		return 0
+	case "ymodem-send":
+		if len(args) < 3 || len(args) > 4 {
+			io.WriteString(ch, "usage: ymodem-send <name> <file> [remote-name]\r\n")
+			return 2
+		}
+		p, ok := s.hub.Port(args[1])
+		if !ok {
+			io.WriteString(ch, "unknown serial port\r\n")
+			return 1
+		}
+		data, err := os.ReadFile(args[2])
+		if err != nil {
+			fmt.Fprintf(ch, "cannot read file: %v\r\n", err)
+			return 1
+		}
+		filename := filepath.Base(args[2])
+		if len(args) == 4 {
+			filename = args[3]
+		}
+		if err := p.YModemSend(ctx, data, filename); err != nil {
+			fmt.Fprintf(ch, "ymodem send failed: %v\r\n", err)
+			return 1
+		}
+		fmt.Fprintf(ch, "sent %d bytes as %s\r\n", len(data), filename)
+		return 0
+	case "ymodem-receive":
+		if len(args) != 3 {
+			io.WriteString(ch, "usage: ymodem-receive <name> <dir>\r\n")
+			return 2
+		}
+		p, ok := s.hub.Port(args[1])
+		if !ok {
+			io.WriteString(ch, "unknown serial port\r\n")
+			return 1
+		}
+		filename, data, err := p.YModemReceive(ctx)
+		if err != nil {
+			fmt.Fprintf(ch, "ymodem receive failed: %v\r\n", err)
+			return 1
+		}
+		if filename == "" {
+			filename = "ymodem.bin"
+		}
+		path := filepath.Join(args[2], filepath.Base(filename))
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			fmt.Fprintf(ch, "cannot write file: %v\r\n", err)
+			return 1
+		}
+		fmt.Fprintf(ch, "received %d bytes into %s\r\n", len(data), path)
+		return 0
 	default:
 		fmt.Fprintf(ch, "unknown command %q\r\n", args[0])
 		return 127

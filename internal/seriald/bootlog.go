@@ -21,7 +21,7 @@ var (
 	}
 
 	ubootPattern = regexp.MustCompile(`U-Boot\s+20[0-9]{2}(?:\.[0-9]+)?`)
-	modelPattern = regexp.MustCompile(`(?m)(?:^|[\r\n])Model:\s(.*)\r\n`)
+	modelPattern = regexp.MustCompile(`(?:^|[\r\n])Model:[ \t]*([^\r\n]+)(?:\r\n|\r|\n)`)
 )
 
 const identityScanLimit = 256 * 1024

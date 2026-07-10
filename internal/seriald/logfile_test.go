@@ -95,6 +95,37 @@ func TestBootSplitUsesUbootModelAndPreservesEarlyBoot(t *testing.T) {
 	}
 }
 
+func TestBootModelWaitsForCompleteLineAcrossChunks(t *testing.T) {
+	dir := t.TempDir()
+	p := newTestManagedPort(dir, true)
+	now := time.Date(2026, 6, 29, 15, 30, 0, 0, time.Local)
+
+	writer, err := newBootLogWriter(p, "/dev/ttyUSB0", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writer.writeAt([]byte("Secure key does not exist\nU-Boot 2026.01\nModel: MikroTik"), now); err != nil {
+		t.Fatal(err)
+	}
+	if !writer.pendingBoot {
+		t.Fatalf("boot log finished before complete Model line, model=%q", writer.model)
+	}
+
+	if err := writer.writeAt([]byte(" E60iUGS (hEX S 2025)\nDRAM: 512 MiB\n"), now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := filepath.Base(p.Status().LogFile)
+	want := "15-30_29-06-2026_en7523_MikroTik_E60iUGS__hEX_S_2025_.log"
+	if got != want {
+		t.Fatalf("log basename = %q, want %q", got, want)
+	}
+}
+
 func TestAlreadyStartedUbootRenamesPhysicalLogToModel(t *testing.T) {
 	dir := t.TempDir()
 	p := newTestManagedPort(dir, true)

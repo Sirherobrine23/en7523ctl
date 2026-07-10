@@ -79,6 +79,7 @@ export              export main kernel branches to OpenWrt patches
 export-new          export backport kernel branches to OpenWrt patches
 sync-kernels        synchronize local EN7523 branches from origin
 serve               run the serial collector and SSH server
+serial              run direct serial file transfers
 keygen [path]       generate an Ed25519 SSH host key
 help                show command help
 ```
@@ -91,6 +92,8 @@ en7523ctl export
 en7523ctl export-new
 en7523ctl sync-kernels
 en7523ctl serve
+en7523ctl serial xmodem-send en7523 firmware.bin --1k
+en7523ctl serial ymodem-send en7523 firmware.bin
 ```
 
 ## Configuration
@@ -319,6 +322,10 @@ global-log <name> [tail-bytes]
 all-log <name> [tail-bytes]
 attach <name>
 console <name>
+xmodem-send <name> <file> [1k]
+xmodem-receive <name> <file>
+ymodem-send <name> <file> [remote-name]
+ymodem-receive <name> <dir>
 exit
 ```
 
@@ -330,8 +337,10 @@ Command behavior:
 - `global-log` and `all-log` read the continuous append-only UART history.
 - `attach` follows new UART output without allowing writes. Press Ctrl-C to detach.
 - `console` provides bidirectional UART access. Press Ctrl-] to detach.
+- `xmodem-send`, `xmodem-receive`, `ymodem-send`, and `ymodem-receive` transfer files between the daemon host and the device UART.
 - `console` is rejected for ports configured with `read_only: true`.
-- Only one writable console may be active for a given UART, while multiple read-only observers are allowed.
+- File transfer and `console` are rejected for ports configured with `read_only: true`.
+- Only one writable console or file transfer may be active for a given UART, while multiple read-only observers are allowed.
 
 Commands can also be executed without an interactive shell:
 
@@ -340,6 +349,7 @@ ssh -p 2222 serial@localhost status
 ssh -p 2222 serial@localhost 'tail en7523 65536'
 ssh -p 2222 serial@localhost 'log en7523 1048576'
 ssh -p 2222 serial@localhost 'global-log en7523 1048576'
+ssh -p 2222 serial@localhost 'xmodem-send en7523 /tmp/firmware.bin 1k'
 ```
 
 Authentication is public-key-only. Password and anonymous authentication are not supported.
