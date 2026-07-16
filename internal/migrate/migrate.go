@@ -273,6 +273,7 @@ func (m *Manager) Export(ctx context.Context, kernel, output string) error {
 	if err != nil {
 		return err
 	}
+	branches = exportBranches(branches, m.Cfg.BranchPrefix)
 	tmpRoot, err := os.MkdirTemp("", "en7523ctl-export-")
 	if err != nil {
 		return err
@@ -288,7 +289,11 @@ func (m *Manager) Export(ctx context.Context, kernel, output string) error {
 		if err := os.MkdirAll(tmp, 0o755); err != nil {
 			return err
 		}
-		if err := m.Runner.Git(ctx, kernel, "format-patch", "-s", "-o", tmp, m.Cfg.BranchPrefix+"..."+branch); err != nil {
+		revRange := m.Cfg.BranchPrefix + "..." + branch
+		if branch == m.Cfg.BranchPrefix+"_all" {
+			revRange = m.Cfg.BranchPrefix + ".." + branch
+		}
+		if err := m.Runner.Git(ctx, kernel, "format-patch", "-s", "-o", tmp, revRange); err != nil {
 			return err
 		}
 		patches, err := sortedPatches(tmp)
@@ -313,6 +318,17 @@ func (m *Manager) Export(ctx context.Context, kernel, output string) error {
 		}
 	}
 	return nil
+}
+
+func exportBranches(branches []string, base string) []string {
+	all := base + "_all"
+	for _, branch := range branches {
+		if branch == all {
+			fmt.Printf("Found %s; exporting only %s..%s\n", all, base, all)
+			return []string{all}
+		}
+	}
+	return branches
 }
 
 func moveFileAtomic(source, target string) error {

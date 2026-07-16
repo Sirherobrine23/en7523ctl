@@ -176,6 +176,75 @@ func TestExportPatchSeries(t *testing.T) {
 	}
 }
 
+func TestExportPatchSeriesPrefersAllBranch(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	repo := filepath.Join(root, "linux")
+	out := filepath.Join(root, "patches")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = gitTestEnv()
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	run("init", "-q")
+	run("config", "user.name", "Test")
+	run("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(repo, "base"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "base")
+	run("commit", "-q", "-m", "base")
+	run("branch", "-M", "airoha_en7523")
+
+	run("switch", "-q", "-c", "airoha_en7523_net")
+	if err := os.WriteFile(filepath.Join(repo, "net"), []byte("net\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "net")
+	run("commit", "-q", "-m", "net topic")
+
+	run("switch", "-q", "airoha_en7523")
+	run("switch", "-q", "-c", "airoha_en7523_all")
+	if err := os.WriteFile(filepath.Join(repo, "all"), []byte("all\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "all")
+	run("commit", "-q", "-m", "all series")
+
+	m := New(config.MigrationConfig{RootDir: root, MainKernel: "linux", BranchPrefix: "airoha_en7523"})
+	m.Runner.Stdout = io.Discard
+	m.Runner.Stderr = io.Discard
+	if err := m.Export(ctx, repo, out); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	want := []string{
+		"001-01-airoha_en7523_all-all-series.patch",
+	}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("names=%v want=%v", names, want)
+	}
+}
+
 func TestPrepareBaseBranchUsesExactTag(t *testing.T) {
 	ctx := context.Background()
 	repo := t.TempDir()
