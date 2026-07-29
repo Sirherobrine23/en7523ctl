@@ -6,7 +6,7 @@ PREFIX ?= $(HOME)/.local
 all: build
 
 build:
-	go build -trimpath -o $(BINARY) ./cmd/en7523ctl
+	go build -v -trimpath -o $(BINARY) ./cmd/en7523ctl
 
 test:
 	go test ./...

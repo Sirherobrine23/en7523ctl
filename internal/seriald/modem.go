@@ -11,6 +11,8 @@ import (
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/modem/ymodem"
 )
 
+type TransferProgress func(transferred, total int64)
+
 type managedPortReadWriter struct {
 	ctx         context.Context
 	port        *ManagedPort
@@ -34,7 +36,7 @@ func (rw *managedPortReadWriter) Read(out []byte) (int, error) {
 	for len(rw.buf) == 0 {
 		select {
 		case <-rw.ctx.Done():
-			return 0, rw.ctx.Err()
+			return 0, context.Cause(rw.ctx)
 		case chunk, ok := <-rw.updates:
 			if !ok {
 				return 0, io.EOF
@@ -54,82 +56,143 @@ func (rw *managedPortReadWriter) Read(out []byte) (int, error) {
 }
 
 func (rw *managedPortReadWriter) Write(data []byte) (int, error) {
-	return rw.port.Write(data)
+	select {
+	case <-rw.ctx.Done():
+		return 0, context.Cause(rw.ctx)
+	default:
+		return rw.port.Write(data)
+	}
 }
 
-func (p *ManagedPort) openTransfer(ctx context.Context) (*managedPortReadWriter, error) {
-	if p.ReadOnly() {
-		return nil, errors.New("serial port is configured read-only")
+func (l *ConsoleLease) openTransfer(ctx context.Context) (*managedPortReadWriter, error) {
+	if l == nil || l.port == nil {
+		return nil, errors.New("invalid serial console lease")
 	}
-	if !p.BeginConsole() {
-		return nil, errors.New("serial port already has an active writable console or transfer")
+	if !l.active() {
+		if cause := context.Cause(l.Context()); cause != nil {
+			return nil, cause
+		}
+		return nil, errors.New("serial console lease is no longer active")
 	}
-	if !p.Status().Connected {
-		p.EndConsole()
+	if !l.port.Status().Connected {
 		return nil, errors.New("serial port is disconnected")
 	}
 
-	updates, unsubscribe := p.Subscribe()
+	transferCtx, cancel := context.WithCancelCause(l.Context())
+	go func() {
+		select {
+		case <-ctx.Done():
+			cancel(context.Cause(ctx))
+		case <-transferCtx.Done():
+		}
+	}()
+	updates, unsubscribe := l.port.Subscribe()
 	return &managedPortReadWriter{
-		ctx:         ctx,
-		port:        p,
-		updates:     updates,
-		unsubscribe: unsubscribe,
+		ctx:     transferCtx,
+		port:    l.port,
+		updates: updates,
+		unsubscribe: func() {
+			cancel(context.Canceled)
+			unsubscribe()
+		},
 	}, nil
 }
 
-func (p *ManagedPort) XModemSend(ctx context.Context, data []byte, oneK bool, progress func(int)) error {
-	rw, err := p.openTransfer(ctx)
+func normalizeProgress(progress TransferProgress) TransferProgress {
+	if progress == nil {
+		return func(int64, int64) {}
+	}
+	return progress
+}
+
+func (p *ManagedPort) XModemSend(ctx context.Context, data []byte, oneK bool, progress TransferProgress) error {
+	lease, err := p.AcquireConsole(ctx, false)
 	if err != nil {
 		return err
 	}
-	defer p.EndConsole()
-	defer rw.Close()
-
-	if progress == nil {
-		progress = func(int) {}
-	}
-	if oneK {
-		return xmodem.ModemSend1K(rw, data, progress)
-	}
-	return xmodem.ModemSend(rw, data, progress)
+	defer lease.Release()
+	return lease.XModemSend(ctx, data, oneK, progress)
 }
 
-func (p *ManagedPort) XModemReceive(ctx context.Context) ([]byte, error) {
-	rw, err := p.openTransfer(ctx)
+func (l *ConsoleLease) XModemSend(ctx context.Context, data []byte, oneK bool, progress TransferProgress) error {
+	rw, err := l.openTransfer(ctx)
+	if err != nil {
+		return err
+	}
+	defer rw.Close()
+	progress = normalizeProgress(progress)
+	callback := func(state xmodem.Progress) { progress(state.Bytes, state.Total) }
+	if oneK {
+		return xmodem.ModemSend1KWithProgress(rw, data, callback)
+	}
+	return xmodem.ModemSendWithProgress(rw, data, callback)
+}
+
+func (p *ManagedPort) XModemReceive(ctx context.Context, progress TransferProgress) ([]byte, error) {
+	lease, err := p.AcquireConsole(ctx, false)
 	if err != nil {
 		return nil, err
 	}
-	defer p.EndConsole()
-	defer rw.Close()
+	defer lease.Release()
+	return lease.XModemReceive(ctx, progress)
+}
 
-	data, err := xmodem.ModemReceive(rw)
+func (l *ConsoleLease) XModemReceive(ctx context.Context, progress TransferProgress) ([]byte, error) {
+	rw, err := l.openTransfer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer rw.Close()
+	progress = normalizeProgress(progress)
+	data, err := xmodem.ModemReceiveWithProgress(rw, func(state xmodem.Progress) {
+		progress(state.Bytes, state.Total)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("xmodem receive: %w", err)
 	}
 	return data, nil
 }
 
-func (p *ManagedPort) YModemSend(ctx context.Context, data []byte, filename string) error {
-	rw, err := p.openTransfer(ctx)
+func (p *ManagedPort) YModemSend(ctx context.Context, data []byte, filename string, progress TransferProgress) error {
+	lease, err := p.AcquireConsole(ctx, false)
 	if err != nil {
 		return err
 	}
-	defer p.EndConsole()
-	defer rw.Close()
-
-	return ymodem.ModemSend(rw, data, filename)
+	defer lease.Release()
+	return lease.YModemSend(ctx, data, filename, progress)
 }
 
-func (p *ManagedPort) YModemReceive(ctx context.Context) (string, []byte, error) {
-	rw, err := p.openTransfer(ctx)
+func (l *ConsoleLease) YModemSend(ctx context.Context, data []byte, filename string, progress TransferProgress) error {
+	rw, err := l.openTransfer(ctx)
+	if err != nil {
+		return err
+	}
+	defer rw.Close()
+	progress = normalizeProgress(progress)
+	return ymodem.ModemSendWithProgress(rw, data, filename, func(state ymodem.Progress) {
+		progress(state.Bytes, state.Total)
+	})
+}
+
+func (p *ManagedPort) YModemReceive(ctx context.Context, progress TransferProgress) (string, []byte, error) {
+	lease, err := p.AcquireConsole(ctx, false)
 	if err != nil {
 		return "", nil, err
 	}
-	defer p.EndConsole()
-	defer rw.Close()
+	defer lease.Release()
+	return lease.YModemReceive(ctx, progress)
+}
 
-	filename, data, err := ymodem.ModemReceive(rw)
+func (l *ConsoleLease) YModemReceive(ctx context.Context, progress TransferProgress) (string, []byte, error) {
+	rw, err := l.openTransfer(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer rw.Close()
+	progress = normalizeProgress(progress)
+	filename, data, err := ymodem.ModemReceiveWithProgress(rw, func(state ymodem.Progress) {
+		progress(state.Bytes, state.Total)
+	})
 	if err != nil {
 		return "", nil, fmt.Errorf("ymodem receive: %w", err)
 	}

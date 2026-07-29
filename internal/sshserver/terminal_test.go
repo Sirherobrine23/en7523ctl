@@ -141,3 +141,58 @@ func TestParseFollowTailArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestLineReaderCyclesCompletionsWithRepeatedTab(t *testing.T) {
+	var output bytes.Buffer
+	input := bytes.NewBufferString("x\t\t\t\r")
+	r := newLineReader(bufio.NewReader(input), &output, true)
+	r.SetCompleter(func(line string) completionResult {
+		if line != "x" {
+			return completionResult{}
+		}
+		return completionResult{
+			Line:         "xmodem-",
+			Candidates:   []string{"xmodem-receive", "xmodem-send"},
+			ReplaceStart: 0,
+			ReplaceEnd:   1,
+			AppendSpace:  true,
+		}
+	})
+
+	line, err := r.ReadLinePrompt("en7523> ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line != "xmodem-send " {
+		t.Fatalf("line = %q, want cycled xmodem-send", line)
+	}
+	if !strings.Contains(output.String(), "xmodem-receive") || !strings.Contains(output.String(), "xmodem-send") {
+		t.Fatalf("candidate list not shown: %q", output.String())
+	}
+}
+
+func TestLineReaderShiftTabCyclesBackwards(t *testing.T) {
+	var output bytes.Buffer
+	input := bytes.NewBufferString("x\t\x1b[Z\r")
+	r := newLineReader(bufio.NewReader(input), &output, true)
+	r.SetCompleter(func(line string) completionResult {
+		if line != "x" {
+			return completionResult{}
+		}
+		return completionResult{
+			Line:         "xmodem-",
+			Candidates:   []string{"xmodem-receive", "xmodem-send"},
+			ReplaceStart: 0,
+			ReplaceEnd:   1,
+			AppendSpace:  true,
+		}
+	})
+
+	line, err := r.ReadLinePrompt("en7523> ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line != "xmodem-send " {
+		t.Fatalf("line = %q, want reverse-cycled xmodem-send", line)
+	}
+}

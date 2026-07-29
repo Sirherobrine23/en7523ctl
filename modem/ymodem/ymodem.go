@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 )
 
 const SOH byte = 0x01
@@ -19,359 +20,354 @@ const LONG_PACKET_PAYLOAD_LEN = 1024
 
 var InvalidPacket = errors.New("invalid packet")
 
+// Progress describes an acknowledged YMODEM data block.
+type Progress struct {
+	Bytes       int64
+	Total       int64
+	Block       int
+	TotalBlocks int
+	Retries     int
+}
+
+type ProgressFunc func(Progress)
+
 func CRC16(data []byte) uint16 {
-	var u16CRC uint16 = 0
-
+	var u16CRC uint16
 	for _, character := range data {
-		part := uint16(character)
-
-		u16CRC = u16CRC ^ (part << 8)
+		u16CRC ^= uint16(character) << 8
 		for i := 0; i < 8; i++ {
 			if u16CRC&0x8000 > 0 {
 				u16CRC = u16CRC<<1 ^ 0x1021
 			} else {
-				u16CRC = u16CRC << 1
+				u16CRC <<= 1
 			}
 		}
 	}
-
 	return u16CRC
 }
 
 func CRC16Constant(data []byte, length int) uint16 {
-	var u16CRC uint16 = 0
-
+	var u16CRC uint16
 	for _, character := range data {
-		part := uint16(character)
-
-		u16CRC = u16CRC ^ (part << 8)
+		u16CRC ^= uint16(character) << 8
 		for i := 0; i < 8; i++ {
 			if u16CRC&0x8000 > 0 {
 				u16CRC = u16CRC<<1 ^ 0x1021
 			} else {
-				u16CRC = u16CRC << 1
+				u16CRC <<= 1
 			}
 		}
 	}
-
-	for c := 0; c < length-len(data); c++ {
-		u16CRC = u16CRC ^ (0x04 << 8)
-		for i := 0; i < 8; i++ {
+	for i := len(data); i < length; i++ {
+		u16CRC ^= uint16(EOT) << 8
+		for bit := 0; bit < 8; bit++ {
 			if u16CRC&0x8000 > 0 {
 				u16CRC = u16CRC<<1 ^ 0x1021
 			} else {
-				u16CRC = u16CRC << 1
+				u16CRC <<= 1
 			}
 		}
 	}
-
 	return u16CRC
 }
 
-func sendBlock(c io.ReadWriter, block uint8, data []byte) error {
-	//send STX
-	if _, err := c.Write([]byte{STX}); err != nil {
-		return err
-	}
-	if _, err := c.Write([]byte{block}); err != nil {
-		return err
-	}
-	if _, err := c.Write([]byte{255 - block}); err != nil {
-		return err
-	}
-
-	//send data
-	var toSend bytes.Buffer
-	toSend.Write(data)
-	for toSend.Len() < LONG_PACKET_PAYLOAD_LEN {
-		toSend.Write([]byte{EOT})
-	}
-
-	//calc CRC
-	u16CRC := CRC16Constant(data, LONG_PACKET_PAYLOAD_LEN)
-	toSend.Write([]byte{uint8(u16CRC >> 8)})
-	toSend.Write([]byte{uint8(u16CRC & 0x0FF)})
-
-	sent := 0
-	for sent < toSend.Len() {
-		if n, err := c.Write(toSend.Bytes()[sent:]); err != nil {
+func writeAll(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
 			return err
-		} else {
-			sent += n
 		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func sendBlock(c io.ReadWriter, block int, data []byte) error {
+	if len(data) > LONG_PACKET_PAYLOAD_LEN {
+		return fmt.Errorf("ymodem block is too large: %d", len(data))
+	}
+	if _, err := c.Write([]byte{STX, byte(block), byte(255 - byte(block))}); err != nil {
+		return err
 	}
 
+	packet := make([]byte, LONG_PACKET_PAYLOAD_LEN+2)
+	copy(packet, data)
+	for i := len(data); i < LONG_PACKET_PAYLOAD_LEN; i++ {
+		packet[i] = EOT
+	}
+	crc := CRC16Constant(data, LONG_PACKET_PAYLOAD_LEN)
+	packet[LONG_PACKET_PAYLOAD_LEN] = byte(crc >> 8)
+	packet[LONG_PACKET_PAYLOAD_LEN+1] = byte(crc)
+	return writeAll(c, packet)
+}
+
+func readControl(c io.Reader, expected byte, description string) error {
+	one := make([]byte, 1)
+	if _, err := io.ReadFull(c, one); err != nil {
+		return err
+	}
+	if one[0] != expected {
+		return fmt.Errorf("%s: received 0x%02x, expected 0x%02x", description, one[0], expected)
+	}
 	return nil
 }
 
 func ModemSend(c io.ReadWriter, data []byte, filename string) error {
-	oBuffer := make([]byte, 1)
-
-	// Wait for Poll
-	if _, err := c.Read(oBuffer); err != nil {
-		return err
-	}
-
-	// Send zero block with filename and size
-	if oBuffer[0] == POLL {
-		var send bytes.Buffer
-		send.WriteString(filename)
-		send.WriteByte(0x0)
-		send.WriteString(fmt.Sprintf("%d", len(data)))
-		for send.Len() < LONG_PACKET_PAYLOAD_LEN {
-			send.Write([]byte{0x0})
-		}
-
-		sendBlock(c, 0, send.Bytes())
-
-		// Wait for ACK
-		if _, err := c.Read(oBuffer); err != nil {
-			return err
-		}
-
-		if oBuffer[0] != ACK {
-			return errors.New("Failed to send header block")
-		}
-	}
-
-	// Wait for Poll
-	if _, err := c.Read(oBuffer); err != nil {
-		return err
-	}
-
-	// Send remaining data
-	if oBuffer[0] == POLL {
-		var blocks uint8 = uint8(len(data) / LONG_PACKET_PAYLOAD_LEN)
-		if len(data) > int(int(blocks)*int(LONG_PACKET_PAYLOAD_LEN)) {
-			blocks++
-		}
-
-		failed := 0
-		var currentBlock uint8 = 0
-		for currentBlock < blocks && failed < 10 {
-			if int(int(currentBlock+1)*int(LONG_PACKET_PAYLOAD_LEN)) > len(data) {
-				sendBlock(c, currentBlock+1, data[int(currentBlock)*int(LONG_PACKET_PAYLOAD_LEN):])
-			} else {
-				sendBlock(c, currentBlock+1, data[int(currentBlock)*int(LONG_PACKET_PAYLOAD_LEN):(int(currentBlock)+1)*int(LONG_PACKET_PAYLOAD_LEN)])
-			}
-
-			if _, err := c.Read(oBuffer); err != nil {
-				return err
-			}
-
-			if oBuffer[0] == ACK {
-				currentBlock++
-			} else {
-				failed++
-			}
-		}
-	}
-
-	// Wait for NAK and send EOT
-	if _, err := c.Write([]byte{EOT}); err != nil {
-		return err
-	}
-
-	if _, err := c.Read(oBuffer); err != nil {
-		return err
-	}
-
-	if oBuffer[0] != NAK {
-		return errors.New("")
-	}
-
-	// Send EOT again
-	if _, err := c.Write([]byte{EOT}); err != nil {
-		return err
-	}
-
-	if _, err := c.Read(oBuffer); err != nil {
-		return err
-	}
-
-	if oBuffer[0] != ACK {
-		return errors.New("Failed to send end block")
-	}
-
-	// Wait for POLL
-	if _, err := c.Read(oBuffer); err != nil {
-		return err
-	}
-
-	if oBuffer[0] != POLL {
-		return errors.New("Failed to send end block")
-	}
-
-	// Send empty block to signify end
-	var zero bytes.Buffer
-	for zero.Len() < LONG_PACKET_PAYLOAD_LEN {
-		zero.Write([]byte{0x0})
-	}
-
-	sendBlock(c, 0, zero.Bytes())
-
-	// Wait for ACK
-	if _, err := c.Read(oBuffer); err != nil {
-		return err
-	}
-
-	if oBuffer[0] != ACK {
-		return errors.New("Failed to send end block")
-	}
-
-	return nil
+	return ModemSendWithProgress(c, data, filename, nil)
 }
 
-func receivePacket(c io.ReadWriter) ([]byte, error) {
-	oBuffer := make([]byte, 1)
-	dBuffer := make([]byte, LONG_PACKET_PAYLOAD_LEN)
-
-	if _, err := c.Read(oBuffer); err != nil {
-		return nil, err
-	}
-	pType := oBuffer[0]
-
-	if pType == EOT {
-		return nil, nil
+func ModemSendWithProgress(c io.ReadWriter, data []byte, filename string, progress ProgressFunc) error {
+	if err := readControl(c, POLL, "waiting for receiver poll"); err != nil {
+		return err
 	}
 
-	var packetSize int
-	switch pType {
+	header := make([]byte, 0, LONG_PACKET_PAYLOAD_LEN)
+	header = append(header, filename...)
+	header = append(header, 0)
+	header = append(header, strconv.FormatInt(int64(len(data)), 10)...)
+	if len(header) > LONG_PACKET_PAYLOAD_LEN {
+		return errors.New("ymodem filename and metadata exceed one header block")
+	}
+	headerBlock := make([]byte, LONG_PACKET_PAYLOAD_LEN)
+	copy(headerBlock, header)
+	if err := sendBlock(c, 0, headerBlock); err != nil {
+		return err
+	}
+	if err := readControl(c, ACK, "waiting for header acknowledgement"); err != nil {
+		return err
+	}
+	if err := readControl(c, POLL, "waiting for data poll"); err != nil {
+		return err
+	}
+
+	blocks := (len(data) + LONG_PACKET_PAYLOAD_LEN - 1) / LONG_PACKET_PAYLOAD_LEN
+	if progress != nil {
+		progress(Progress{Total: int64(len(data)), TotalBlocks: blocks})
+	}
+	one := make([]byte, 1)
+	for block := 0; block < blocks; block++ {
+		start := block * LONG_PACKET_PAYLOAD_LEN
+		end := min(start+LONG_PACKET_PAYLOAD_LEN, len(data))
+		retries := 0
+		for {
+			if retries >= 10 {
+				return fmt.Errorf("ymodem block %d was rejected too many times", block+1)
+			}
+			if err := sendBlock(c, block+1, data[start:end]); err != nil {
+				return err
+			}
+			if _, err := io.ReadFull(c, one); err != nil {
+				return err
+			}
+			if one[0] == ACK {
+				break
+			}
+			retries++
+			if progress != nil {
+				progress(Progress{
+					Bytes:       int64(start),
+					Total:       int64(len(data)),
+					Block:       block,
+					TotalBlocks: blocks,
+					Retries:     retries,
+				})
+			}
+		}
+		if progress != nil {
+			progress(Progress{
+				Bytes:       int64(end),
+				Total:       int64(len(data)),
+				Block:       block + 1,
+				TotalBlocks: blocks,
+			})
+		}
+	}
+
+	if _, err := c.Write([]byte{EOT}); err != nil {
+		return err
+	}
+	if err := readControl(c, NAK, "waiting for first EOT response"); err != nil {
+		return err
+	}
+	if _, err := c.Write([]byte{EOT}); err != nil {
+		return err
+	}
+	if err := readControl(c, ACK, "waiting for final EOT acknowledgement"); err != nil {
+		return err
+	}
+	if err := readControl(c, POLL, "waiting for batch terminator poll"); err != nil {
+		return err
+	}
+	if err := sendBlock(c, 0, make([]byte, LONG_PACKET_PAYLOAD_LEN)); err != nil {
+		return err
+	}
+	return readControl(c, ACK, "waiting for batch terminator acknowledgement")
+}
+
+type packet struct {
+	data  []byte
+	block byte
+	eot   bool
+}
+
+func receivePacket(c io.ReadWriter) (packet, error) {
+	one := make([]byte, 1)
+	if _, err := io.ReadFull(c, one); err != nil {
+		return packet{}, err
+	}
+	if one[0] == EOT {
+		return packet{eot: true}, nil
+	}
+
+	packetSize := 0
+	switch one[0] {
 	case SOH:
 		packetSize = SHORT_PACKET_PAYLOAD_LEN
-		break
 	case STX:
 		packetSize = LONG_PACKET_PAYLOAD_LEN
-		break
-	}
-
-	if _, err := c.Read(oBuffer); err != nil {
-		return nil, err
-	}
-	packetCount := oBuffer[0]
-
-	if _, err := c.Read(oBuffer); err != nil {
-		return nil, err
-	}
-	inverseCount := oBuffer[0]
-
-	if packetCount > inverseCount || inverseCount+packetCount != 255 {
+	default:
 		if _, err := c.Write([]byte{NAK}); err != nil {
-			return nil, err
+			return packet{}, err
 		}
-		return nil, InvalidPacket
+		return packet{}, InvalidPacket
 	}
 
-	received := 0
-	var pData bytes.Buffer
-	for received < packetSize {
-		n, err := c.Read(dBuffer)
-		if err != nil {
-			return nil, err
-		}
-
-		received += n
-		pData.Write(dBuffer[:n])
+	header := make([]byte, 2)
+	if _, err := io.ReadFull(c, header); err != nil {
+		return packet{}, err
 	}
-
-	var crc uint16
-	if _, err := c.Read(oBuffer); err != nil {
-		return nil, err
-	}
-	crc = uint16(oBuffer[0])
-
-	if _, err := c.Read(oBuffer); err != nil {
-		return nil, err
-	}
-	crc <<= 8
-	crc |= uint16(oBuffer[0])
-
-	// Calculate CRC
-	crcCalc := CRC16(pData.Bytes())
-	if crcCalc != crc {
+	if header[0]+header[1] != 255 {
 		if _, err := c.Write([]byte{NAK}); err != nil {
-			return nil, err
+			return packet{}, err
 		}
+		return packet{}, InvalidPacket
 	}
 
+	data := make([]byte, packetSize)
+	if _, err := io.ReadFull(c, data); err != nil {
+		return packet{}, err
+	}
+	crcBytes := make([]byte, 2)
+	if _, err := io.ReadFull(c, crcBytes); err != nil {
+		return packet{}, err
+	}
+	crc := uint16(crcBytes[0])<<8 | uint16(crcBytes[1])
+	if CRC16(data) != crc {
+		if _, err := c.Write([]byte{NAK}); err != nil {
+			return packet{}, err
+		}
+		return packet{}, InvalidPacket
+	}
 	if _, err := c.Write([]byte{ACK}); err != nil {
-		return nil, err
+		return packet{}, err
 	}
-
-	return pData.Bytes(), nil
+	return packet{data: data, block: header[0]}, nil
 }
 
 func ModemReceive(c io.ReadWriter) (string, []byte, error) {
-	var data bytes.Buffer
+	return ModemReceiveWithProgress(c, nil)
+}
 
-	// Start Connection
+func ModemReceiveWithProgress(c io.ReadWriter, progress ProgressFunc) (string, []byte, error) {
 	if _, err := c.Write([]byte{POLL}); err != nil {
 		return "", nil, err
 	}
 
-	// Read file information
-	pktData, err := receivePacket(c)
-	if err != nil {
-		return "", nil, err
-	}
-
-	filenameEnd := bytes.IndexByte(pktData, 0x0)
-	filename := string(pktData[0:filenameEnd])
-
-	var filesize int
-	fmt.Sscanf(string(pktData[filenameEnd+1:]), "%d", &filesize)
-
-	if _, err := c.Write([]byte{POLL}); err != nil {
-		return "", nil, err
-	}
-
-	// Read Packets
+	var header packet
 	for {
-		pktData, err := receivePacket(c)
-		if err == InvalidPacket {
+		pkt, err := receivePacket(c)
+		if errors.Is(err, InvalidPacket) {
 			continue
 		}
-
 		if err != nil {
 			return "", nil, err
 		}
-
-		// End of Transmission
-		if pktData == nil {
-			break
-		}
-
-		data.Write(pktData)
+		header = pkt
+		break
+	}
+	if header.eot || len(header.data) == 0 {
+		return "", nil, errors.New("ymodem sender ended before the file header")
 	}
 
-	// Send NAK to respond to EOT
-	if _, err := c.Write([]byte{NAK}); err != nil {
-		return "", nil, err
+	filenameEnd := bytes.IndexByte(header.data, 0)
+	if filenameEnd < 0 {
+		return "", nil, errors.New("ymodem header does not contain a filename terminator")
+	}
+	filename := string(header.data[:filenameEnd])
+	metadata := header.data[filenameEnd+1:]
+	if end := bytes.IndexByte(metadata, 0); end >= 0 {
+		metadata = metadata[:end]
+	}
+	fields := bytes.Fields(metadata)
+	if len(fields) == 0 {
+		return "", nil, errors.New("ymodem header does not contain a file size")
+	}
+	filesize, err := strconv.ParseInt(string(fields[0]), 10, 64)
+	if err != nil || filesize < 0 {
+		return "", nil, fmt.Errorf("invalid ymodem file size %q", fields[0])
+	}
+	blocks := int((filesize + LONG_PACKET_PAYLOAD_LEN - 1) / LONG_PACKET_PAYLOAD_LEN)
+	if progress != nil {
+		progress(Progress{Total: filesize, TotalBlocks: blocks})
 	}
 
-	oBuffer := make([]byte, 1)
-	if _, err := c.Read(oBuffer); err != nil {
-		return "", nil, err
-	}
-
-	// Send ACK to respond to second EOT
-	if oBuffer[0] != EOT {
-		return "", nil, err
-	}
-
-	if _, err := c.Write([]byte{ACK}); err != nil {
-		return "", nil, err
-	}
-
-	// Second POLL to get remaining file or close
 	if _, err := c.Write([]byte{POLL}); err != nil {
 		return "", nil, err
 	}
-
-	// Get remaining data ( for now assume one file )
-	if _, err := receivePacket(c); err != nil {
-		return "", nil, err
+	var data bytes.Buffer
+	block := 0
+	for {
+		pkt, err := receivePacket(c)
+		if errors.Is(err, InvalidPacket) {
+			continue
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if pkt.eot {
+			break
+		}
+		data.Write(pkt.data)
+		block++
+		if progress != nil {
+			progress(Progress{
+				Bytes:       min(int64(data.Len()), filesize),
+				Total:       filesize,
+				Block:       block,
+				TotalBlocks: blocks,
+			})
+		}
 	}
 
-	return filename, data.Bytes()[0:filesize], nil
+	if _, err := c.Write([]byte{NAK}); err != nil {
+		return "", nil, err
+	}
+	if err := readControl(c, EOT, "waiting for second EOT"); err != nil {
+		return "", nil, err
+	}
+	if _, err := c.Write([]byte{ACK, POLL}); err != nil {
+		return "", nil, err
+	}
+	for {
+		_, err := receivePacket(c)
+		if errors.Is(err, InvalidPacket) {
+			continue
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		break
+	}
+
+	if filesize > int64(data.Len()) {
+		return "", nil, fmt.Errorf("ymodem transfer ended at %d bytes, expected %d", data.Len(), filesize)
+	}
+	result := data.Bytes()[:int(filesize)]
+	if progress != nil {
+		progress(Progress{Bytes: filesize, Total: filesize, Block: blocks, TotalBlocks: blocks})
+	}
+	return filename, result, nil
 }

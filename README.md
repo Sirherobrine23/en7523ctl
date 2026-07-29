@@ -319,10 +319,11 @@ ssh -p 2222 serial@localhost
 
 When the SSH client allocates a PTY, the interactive shell provides a small terminal UI:
 
-- `Tab` autocompletes commands, serial port names, and known options such as `-f` / `--follow`.
+- The first `Tab` completes the common prefix and lists matching commands, serial ports, flags, and host files. Press `Tab` again to cycle forward through the matches, or `Shift-Tab` to cycle backward.
 - `Up` and `Down` navigate command history.
-- `Ctrl-C` cancels the current input line or detaches from follow/attach modes.
+- `Ctrl-C` cancels the current input line or detaches from follow/attach modes. During a modem transfer it cancels the transfer.
 - `Ctrl-D` exits an empty prompt.
+- Inside a writable console, `Ctrl-]` opens the console command prompt. `Ctrl-A Ctrl-S`, like picocom, opens an XMODEM send prompt with host-file completion. Use `Ctrl-A Ctrl-A` to send a literal Ctrl-A byte to the UART.
 
 Interactive commands:
 
@@ -336,7 +337,7 @@ global-log <name> [-f] [tail-bytes]
 all-log <name> [-f] [tail-bytes]
 unified-global-log [-f] [tail-bytes]
 attach <name>
-console <name>
+console <name> [--takeover]
 xmodem-send <name> <file> [1k]
 xmodem-receive <name> <file>
 ymodem-send <name> <file> [remote-name]
@@ -346,17 +347,28 @@ exit
 
 Command behavior:
 
-- `list` and `status` show connection state, TTY path, byte count, current per-boot log, global log, unified global log, and last error.
+- `list` and `status` show connection state, writable-console ownership, TTY path, byte count, current per-boot log, global log, unified global log, and last error.
 - `tail` reads the in-memory ring buffer.
 - `log` reads the current per-boot log. Supplying a byte count returns only the end of the file. Add `-f` or `--follow` to keep streaming new UART data.
 - `global-log` and `all-log` read the continuous append-only raw UART history for one port. Add `-f` or `--follow` to keep streaming new UART data.
 - `unified-global-log` reads the daemon-wide UART history rendered like Docker Compose logs. Add `-f` or `--follow` to keep streaming new lines.
 - `attach` follows new UART output without allowing writes. Press Ctrl-C to detach.
-- `console` provides bidirectional UART access. Press Ctrl-] to detach.
-- `xmodem-send`, `xmodem-receive`, `ymodem-send`, and `ymodem-receive` transfer files between the daemon host and the device UART.
+- `console` provides bidirectional UART access. Press `Ctrl-]` to open a command prompt without losing the UART session. Press `Ctrl-A Ctrl-S` to prefill `xmodem-send` directly, then select the host file with `Tab`.
+- From the console command prompt, use `xmodem-send <file> [1k]` or `ymodem-send <file> [remote-name]`; commands and host paths support the same repeated-`Tab` completion cycle. The UART view resumes after the progress bar completes. Use `close` or `.` to detach, and `resume` to return without transferring.
+- `xmodem-send`, `xmodem-receive`, `ymodem-send`, and `ymodem-receive` show byte progress, transfer rate, and ETA while transferring files between the daemon host and the device UART. XMODEM receive uses an indeterminate bar with `ETA --:--` because XMODEM does not carry the file size.
+
+Console command prompt:
+
+```text
+resume | r
+close | .
+xmodem-send <file> [1k]
+ymodem-send <file> [remote-name]
+```
+
 - `console` is rejected for ports configured with `read_only: true`.
 - File transfer and `console` are rejected for ports configured with `read_only: true`.
-- Only one writable console or file transfer may be active for a given UART, while multiple read-only observers are allowed.
+- Only one writable console or file transfer may be active for a given UART, while multiple read-only observers are allowed. If a console is already active, `console <name> --takeover` closes the previous writable session and transfers ownership to the new one.
 
 Commands can also be executed without an interactive shell:
 

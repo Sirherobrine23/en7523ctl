@@ -26,10 +26,47 @@ type PortStatus struct {
 	GlobalLogFile string
 	Connected     bool
 	ReadOnly      bool
+	ConsoleActive bool
 	Baud          int
 	LastError     string
 	LastChange    time.Time
 	BytesRead     uint64
+}
+
+var (
+	ErrConsoleBusy      = errors.New("serial port already has an active writable console or transfer")
+	ErrConsoleTakenOver = errors.New("serial console was transferred to another session")
+)
+
+type ConsoleLease struct {
+	port   *ManagedPort
+	id     uint64
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	once   sync.Once
+}
+
+func (l *ConsoleLease) Context() context.Context {
+	if l == nil || l.ctx == nil {
+		return context.Background()
+	}
+	return l.ctx
+}
+
+func (l *ConsoleLease) Release() {
+	if l == nil || l.port == nil {
+		return
+	}
+	l.once.Do(func() {
+		p := l.port
+		p.mu.Lock()
+		if p.consoleLeaseID == l.id {
+			p.consoleLeaseID = 0
+			p.consoleCancel = nil
+		}
+		p.mu.Unlock()
+		l.cancel(context.Canceled)
+	})
 }
 
 type ManagedPort struct {
@@ -41,18 +78,20 @@ type ManagedPort struct {
 	showUartLog   bool
 	uartPrintChan chan []byte
 
-	mu            sync.RWMutex
-	writeMu       sync.Mutex
-	consoleActive bool
-	port          serial.Port
-	device        string
-	connected     bool
-	lastError     string
-	lastChange    time.Time
-	bytesRead     uint64
-	currentLog    string
-	globalLog     string
-	subs          map[chan []byte]struct{}
+	mu             sync.RWMutex
+	writeMu        sync.Mutex
+	consoleLeaseID uint64
+	consoleSeq     uint64
+	consoleCancel  context.CancelCauseFunc
+	port           serial.Port
+	device         string
+	connected      bool
+	lastError      string
+	lastChange     time.Time
+	bytesRead      uint64
+	currentLog     string
+	globalLog      string
+	subs           map[chan []byte]struct{}
 }
 
 type Hub struct {
@@ -172,6 +211,7 @@ func (p *ManagedPort) Status() PortStatus {
 		GlobalLogFile: p.globalLog,
 		Connected:     p.connected,
 		ReadOnly:      p.cfg.ReadOnly,
+		ConsoleActive: p.consoleLeaseID != 0,
 		Baud:          p.cfg.Baud,
 		LastError:     p.lastError,
 		LastChange:    p.lastChange,
@@ -183,20 +223,44 @@ func (p *ManagedPort) Snapshot() []byte  { return p.ring.Bytes() }
 func (p *ManagedPort) Tail(n int) []byte { return p.ring.Tail(n) }
 func (p *ManagedPort) ReadOnly() bool    { return p.cfg.ReadOnly }
 
-func (p *ManagedPort) BeginConsole() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.consoleActive {
-		return false
+func (p *ManagedPort) AcquireConsole(parent context.Context, takeover bool) (*ConsoleLease, error) {
+	if p.ReadOnly() {
+		return nil, errors.New("serial port is configured read-only")
 	}
-	p.consoleActive = true
-	return true
+	ctx, cancel := context.WithCancelCause(parent)
+
+	p.mu.Lock()
+	if p.consoleLeaseID != 0 && !takeover {
+		p.mu.Unlock()
+		cancel(ErrConsoleBusy)
+		return nil, ErrConsoleBusy
+	}
+	previousCancel := p.consoleCancel
+	p.consoleSeq++
+	leaseID := p.consoleSeq
+	p.consoleLeaseID = leaseID
+	p.consoleCancel = cancel
+	p.mu.Unlock()
+
+	if previousCancel != nil {
+		previousCancel(ErrConsoleTakenOver)
+	}
+	return &ConsoleLease{port: p, id: leaseID, ctx: ctx, cancel: cancel}, nil
 }
 
-func (p *ManagedPort) EndConsole() {
-	p.mu.Lock()
-	p.consoleActive = false
-	p.mu.Unlock()
+func (p *ManagedPort) ConsoleActive() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.consoleLeaseID != 0
+}
+
+func (l *ConsoleLease) active() bool {
+	if l == nil || l.port == nil || l.Context().Err() != nil {
+		return false
+	}
+	l.port.mu.RLock()
+	defer l.port.mu.RUnlock()
+	return l.port.consoleLeaseID == l.id
 }
 
 // CopyLog copies the current per-boot UART log to dst. When tailBytes is

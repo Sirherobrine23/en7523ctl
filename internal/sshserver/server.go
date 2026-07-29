@@ -12,13 +12,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/ssh"
 
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/progressbar"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
 )
 
@@ -146,7 +147,13 @@ func (s *Server) handleSession(parent context.Context, conn *ssh.ServerConn, ch 
 				return
 			}
 			req.Reply(true, nil)
-			status := s.execute(ctx, ch, ch, strings.Fields(payload.Command))
+			args, parseErr := splitCommandLine(payload.Command)
+			if parseErr != nil {
+				fmt.Fprintf(ch, "invalid command line: %v\r\n", parseErr)
+				sendExitStatus(ch, 2)
+				return
+			}
+			status := s.execute(ctx, ch, ch, args)
 			sendExitStatus(ch, status)
 			return
 		default:
@@ -178,7 +185,11 @@ func (s *Server) shell(ctx context.Context, ch ssh.Channel, hasPTY bool) int {
 			fmt.Fprintf(ch, "\r\nshell input error: %v\r\n", err)
 			return 1
 		}
-		args := strings.Fields(strings.TrimSpace(line))
+		args, parseErr := splitCommandLine(strings.TrimSpace(line))
+		if parseErr != nil {
+			fmt.Fprintf(ch, "parse error: %v\r\n", parseErr)
+			continue
+		}
 		if len(args) == 0 {
 			continue
 		}
@@ -194,142 +205,9 @@ func (s *Server) shell(ctx context.Context, ch ssh.Channel, hasPTY bool) int {
 func (s *Server) printTUIHeader(ch ssh.Channel) {
 	io.WriteString(ch, "\r\n")
 	io.WriteString(ch, "en7523ctl serial console\r\n")
-	io.WriteString(ch, "Tab: autocomplete  Up/Down: history  Ctrl-C: cancel/follow detach  Ctrl-D: exit\r\n")
+	io.WriteString(ch, "Tab/Shift-Tab: complete and cycle  Up/Down: history  Ctrl-C: cancel  Ctrl-D: exit\r\n")
+	io.WriteString(ch, "Inside a writable console: Ctrl-] opens commands; Ctrl-A Ctrl-S starts XMODEM send.\r\n")
 	io.WriteString(ch, "Type 'help' for commands or 'status' for ports.\r\n\r\n")
-}
-
-var shellCommands = []string{
-	"help",
-	"status",
-	"list",
-	"tail",
-	"log",
-	"global-log",
-	"all-log",
-	"unified-global-log",
-	"attach",
-	"console",
-	"xmodem-send",
-	"xmodem-receive",
-	"ymodem-send",
-	"ymodem-receive",
-	"exit",
-	"quit",
-}
-
-var followOptions = []string{"-f", "--follow"}
-
-func (s *Server) completeShellLine(line string) completionResult {
-	trailingSpace := strings.HasSuffix(line, " ")
-	fields := strings.Fields(line)
-	if len(fields) == 0 {
-		return completionResult{Candidates: shellCommands}
-	}
-
-	index := len(fields) - 1
-	current := fields[index]
-	if trailingSpace {
-		index = len(fields)
-		current = ""
-	}
-
-	if index == 0 {
-		return completeToken(line, current, shellCommands, true)
-	}
-
-	cmd := fields[0]
-	switch cmd {
-	case "help", "?":
-		return completeToken(line, current, shellCommands, false)
-	case "tail", "log", "global-log", "all-log", "attach", "console", "monitor",
-		"xmodem-send", "xmodem-receive", "ymodem-send", "ymodem-receive":
-		if index == 1 {
-			return completeToken(line, current, s.hub.Names(), true)
-		}
-		if isFollowCommand(cmd) && strings.HasPrefix(current, "-") {
-			return completeToken(line, current, followOptions, true)
-		}
-	case "unified-global-log", "daemon-global-log":
-		if strings.HasPrefix(current, "-") {
-			return completeToken(line, current, followOptions, true)
-		}
-	}
-	return completionResult{}
-}
-
-func isFollowCommand(cmd string) bool {
-	switch cmd {
-	case "log", "global-log", "all-log":
-		return true
-	default:
-		return false
-	}
-}
-
-func completeToken(line, current string, candidates []string, addSpace bool) completionResult {
-	matches := matchingCandidates(current, candidates)
-	if len(matches) == 0 {
-		return completionResult{}
-	}
-	result := completionResult{Candidates: matches}
-	completed := longestCommonPrefix(matches)
-	if len(matches) == 1 {
-		completed = matches[0]
-	}
-	if completed != "" && completed != current {
-		result.Line = replaceCurrentToken(line, current, completed, len(matches) == 1 && addSpace)
-	} else if len(matches) == 1 && addSpace && !strings.HasSuffix(line, " ") {
-		result.Line = replaceCurrentToken(line, current, completed, true)
-	}
-	return result
-}
-
-func matchingCandidates(prefix string, candidates []string) []string {
-	out := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		if strings.HasPrefix(candidate, prefix) {
-			out = append(out, candidate)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func longestCommonPrefix(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	prefix := values[0]
-	for _, value := range values[1:] {
-		for !strings.HasPrefix(value, prefix) {
-			if prefix == "" {
-				return ""
-			}
-			prefix = prefix[:len(prefix)-1]
-		}
-	}
-	return prefix
-}
-
-func replaceCurrentToken(line, current, completed string, addSpace bool) string {
-	if strings.HasSuffix(line, " ") && current == "" {
-		if addSpace {
-			return line + completed + " "
-		}
-		return line + completed
-	}
-	at := strings.LastIndex(line, current)
-	if at < 0 {
-		if addSpace {
-			return completed + " "
-		}
-		return completed
-	}
-	out := line[:at] + completed + line[at+len(current):]
-	if addSpace && !strings.HasSuffix(out, " ") {
-		out += " "
-	}
-	return out
 }
 
 func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, args []string) int {
@@ -338,7 +216,7 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 	}
 	switch args[0] {
 	case "help", "?":
-		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [-f] [bytes]             read current per-boot log\r\n  global-log <name> [-f] [bytes]      read append-only raw log for one UART\r\n  unified-global-log [-f] [bytes]     read daemon-wide NDJSON UART log\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name>                      read/write console; Ctrl-] detaches\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM\r\n  xmodem-receive <name> <file>        receive file with XMODEM\r\n  ymodem-send <name> <file> [name]    send file with YMODEM\r\n  ymodem-receive <name> <dir>         receive file with YMODEM\r\n  exit                                close shell\r\n")
+		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [-f] [bytes]             read current per-boot log\r\n  global-log <name> [-f] [bytes]      read append-only raw log for one UART\r\n  unified-global-log [-f] [bytes]     read daemon-wide NDJSON UART log\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name> [--takeover]         read/write console; Ctrl-] commands, Ctrl-A Ctrl-S XMODEM\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM and progress\r\n  xmodem-receive <name> <file>        receive file with XMODEM and progress\r\n  ymodem-send <name> <file> [name]    send file with YMODEM and progress\r\n  ymodem-receive <name> <dir>         receive file with YMODEM and progress\r\n  exit                                close shell\r\n")
 		return 0
 	case "list", "status":
 		if path := s.hub.UnifiedGlobalLogFile(); path != "" {
@@ -355,7 +233,11 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 			if st.ReadOnly {
 				mode = "ro"
 			}
-			fmt.Fprintf(ch, "%-16s %-12s %-3s baud=%-7d device=%s bytes=%d", st.Name, state, mode, st.Baud, st.Device, st.BytesRead)
+			console := "idle"
+			if st.ConsoleActive {
+				console = "active"
+			}
+			fmt.Fprintf(ch, "%-16s %-12s %-3s console=%-6s baud=%-7d device=%s bytes=%d", st.Name, state, mode, console, st.Baud, st.Device, st.BytesRead)
 			if st.LogFile != "" {
 				fmt.Fprintf(ch, " log=%q", st.LogFile)
 			}
@@ -488,25 +370,39 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 		}
 		return follow(ctx, ch, input, p, false)
 	case "console", "monitor":
-		if len(args) != 2 {
-			io.WriteString(ch, "usage: console <name>\r\n")
+		if len(args) < 2 || len(args) > 3 {
+			io.WriteString(ch, "usage: console <name> [--takeover|-t]\r\n")
 			return 2
+		}
+		takeover := false
+		if len(args) == 3 {
+			switch args[2] {
+			case "--takeover", "-t":
+				takeover = true
+			default:
+				io.WriteString(ch, "usage: console <name> [--takeover|-t]\r\n")
+				return 2
+			}
 		}
 		p, ok := s.hub.Port(args[1])
 		if !ok {
 			io.WriteString(ch, "unknown serial port\r\n")
 			return 1
 		}
-		if p.ReadOnly() {
-			io.WriteString(ch, "serial port is configured read-only\r\n")
+		lease, err := p.AcquireConsole(ctx, takeover)
+		if err != nil {
+			if errors.Is(err, seriald.ErrConsoleBusy) {
+				fmt.Fprintf(ch, "serial port already has an active writable console; use `console %s --takeover` to close it and transfer ownership\r\n", args[1])
+			} else {
+				fmt.Fprintf(ch, "cannot open serial console: %v\r\n", err)
+			}
 			return 1
 		}
-		if !p.BeginConsole() {
-			io.WriteString(ch, "serial port already has an active writable console\r\n")
-			return 1
+		defer lease.Release()
+		if takeover {
+			io.WriteString(ch, "previous writable console closed; ownership transferred to this session\r\n")
 		}
-		defer p.EndConsole()
-		return follow(ctx, ch, input, p, true)
+		return followConsole(ch, input, p, lease)
 	case "xmodem-send":
 		if len(args) < 3 || len(args) > 4 {
 			io.WriteString(ch, "usage: xmodem-send <name> <file> [1k]\r\n")
@@ -527,10 +423,13 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 			io.WriteString(ch, "invalid XMODEM mode; use 1k or omit it\r\n")
 			return 2
 		}
-		if err := p.XModemSend(ctx, data, oneK, nil); err != nil {
+		bar := progressbar.New(ch, "XMODEM send", int64(len(data)))
+		if err := p.XModemSend(ctx, data, oneK, bar.Update); err != nil {
+			bar.Abort("failed")
 			fmt.Fprintf(ch, "xmodem send failed: %v\r\n", err)
 			return 1
 		}
+		bar.Finish()
 		fmt.Fprintf(ch, "sent %d bytes\r\n", len(data))
 		return 0
 	case "xmodem-receive":
@@ -543,11 +442,14 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 			io.WriteString(ch, "unknown serial port\r\n")
 			return 1
 		}
-		data, err := p.XModemReceive(ctx)
+		bar := progressbar.New(ch, "XMODEM receive", 0)
+		data, err := p.XModemReceive(ctx, bar.Update)
 		if err != nil {
+			bar.Abort("failed")
 			fmt.Fprintf(ch, "xmodem receive failed: %v\r\n", err)
 			return 1
 		}
+		bar.Finish()
 		if err := os.WriteFile(args[2], data, 0o644); err != nil {
 			fmt.Fprintf(ch, "cannot write file: %v\r\n", err)
 			return 1
@@ -573,10 +475,13 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 		if len(args) == 4 {
 			filename = args[3]
 		}
-		if err := p.YModemSend(ctx, data, filename); err != nil {
+		bar := progressbar.New(ch, "YMODEM send", int64(len(data)))
+		if err := p.YModemSend(ctx, data, filename, bar.Update); err != nil {
+			bar.Abort("failed")
 			fmt.Fprintf(ch, "ymodem send failed: %v\r\n", err)
 			return 1
 		}
+		bar.Finish()
 		fmt.Fprintf(ch, "sent %d bytes as %s\r\n", len(data), filename)
 		return 0
 	case "ymodem-receive":
@@ -589,11 +494,14 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 			io.WriteString(ch, "unknown serial port\r\n")
 			return 1
 		}
-		filename, data, err := p.YModemReceive(ctx)
+		bar := progressbar.New(ch, "YMODEM receive", 0)
+		filename, data, err := p.YModemReceive(ctx, bar.Update)
 		if err != nil {
+			bar.Abort("failed")
 			fmt.Fprintf(ch, "ymodem receive failed: %v\r\n", err)
 			return 1
 		}
+		bar.Finish()
 		if filename == "" {
 			filename = "ymodem.bin"
 		}
@@ -663,6 +571,482 @@ func follow(parent context.Context, ch ssh.Channel, input io.Reader, p *seriald.
 			if _, err := ch.Write(data); err != nil {
 				return 1
 			}
+		}
+	}
+}
+
+const maxConsoleCommandBuffer = 1 << 20
+
+var errConsoleTransferCanceled = errors.New("console transfer canceled by user")
+
+type consoleInputEvent struct {
+	value byte
+	err   error
+}
+
+type consoleInputPump struct {
+	requests chan struct{}
+	events   chan consoleInputEvent
+	stop     chan struct{}
+
+	mu      sync.Mutex
+	reading bool
+}
+
+func newConsoleInputPump(input io.Reader) *consoleInputPump {
+	pump := &consoleInputPump{
+		requests: make(chan struct{}, 1),
+		events:   make(chan consoleInputEvent),
+		stop:     make(chan struct{}),
+	}
+	go func() {
+		byteReader, hasByteReader := input.(io.ByteReader)
+		for {
+			select {
+			case <-pump.stop:
+				return
+			case <-pump.requests:
+			}
+
+			var value byte
+			var err error
+			if hasByteReader {
+				value, err = byteReader.ReadByte()
+			} else {
+				var one [1]byte
+				_, err = io.ReadFull(input, one[:])
+				value = one[0]
+			}
+			pump.mu.Lock()
+			pump.reading = false
+			pump.mu.Unlock()
+			select {
+			case pump.events <- consoleInputEvent{value: value, err: err}:
+			case <-pump.stop:
+				return
+			}
+		}
+	}()
+	return pump
+}
+
+func (p *consoleInputPump) request() {
+	p.mu.Lock()
+	if p.reading {
+		p.mu.Unlock()
+		return
+	}
+	p.reading = true
+	p.mu.Unlock()
+	select {
+	case p.requests <- struct{}{}:
+	case <-p.stop:
+		p.mu.Lock()
+		p.reading = false
+		p.mu.Unlock()
+	}
+}
+
+func (p *consoleInputPump) close() {
+	select {
+	case <-p.stop:
+	default:
+		close(p.stop)
+	}
+}
+
+type consoleCommandKind int
+
+const (
+	consoleCommandInvalid consoleCommandKind = iota
+	consoleCommandHelp
+	consoleCommandResume
+	consoleCommandClose
+	consoleCommandXModemSend
+	consoleCommandYModemSend
+)
+
+type consoleCommand struct {
+	kind       consoleCommandKind
+	path       string
+	remoteName string
+	oneK       bool
+}
+
+func parseConsoleCommand(line string) (consoleCommand, error) {
+	args, err := splitCommandLine(strings.TrimSpace(line))
+	if err != nil {
+		return consoleCommand{}, err
+	}
+	if len(args) == 0 {
+		return consoleCommand{kind: consoleCommandResume}, nil
+	}
+	switch strings.ToLower(args[0]) {
+	case "help", "?":
+		return consoleCommand{kind: consoleCommandHelp}, nil
+	case "resume", "continue", "r":
+		return consoleCommand{kind: consoleCommandResume}, nil
+	case "close", "detach", "exit", "quit", ".":
+		return consoleCommand{kind: consoleCommandClose}, nil
+	case "xmodem-send", "xsend", "x":
+		if len(args) < 2 || len(args) > 3 {
+			return consoleCommand{}, errors.New("usage: xmodem-send <file> [1k]")
+		}
+		oneK := false
+		if len(args) == 3 {
+			if !strings.EqualFold(args[2], "1k") {
+				return consoleCommand{}, errors.New("XMODEM mode must be 1k")
+			}
+			oneK = true
+		}
+		return consoleCommand{kind: consoleCommandXModemSend, path: args[1], oneK: oneK}, nil
+	case "ymodem-send", "ysend", "y":
+		if len(args) < 2 || len(args) > 3 {
+			return consoleCommand{}, errors.New("usage: ymodem-send <file> [remote-name]")
+		}
+		remoteName := filepath.Base(args[1])
+		if len(args) == 3 {
+			remoteName = args[2]
+		}
+		return consoleCommand{kind: consoleCommandYModemSend, path: args[1], remoteName: remoteName}, nil
+	default:
+		return consoleCommand{}, fmt.Errorf("unknown console command %q", args[0])
+	}
+}
+
+func writeConsoleCommandHelp(ch io.Writer) {
+	io.WriteString(ch, "Console commands:\r\n")
+	io.WriteString(ch, "  resume | r                         return to the serial console\r\n")
+	io.WriteString(ch, "  close | .                          close this writable console\r\n")
+	io.WriteString(ch, "  xmodem-send <file> [1k]            send a host file with XMODEM\r\n")
+	io.WriteString(ch, "  ymodem-send <file> [remote-name]   send a host file with YMODEM\r\n")
+	io.WriteString(ch, "  Tab / Shift-Tab                    complete and cycle commands or host files\r\n")
+	io.WriteString(ch, "  Ctrl-A Ctrl-S                      open the XMODEM send prompt from UART mode\r\n")
+	io.WriteString(ch, "  Ctrl-A Ctrl-A                      send a literal Ctrl-A byte to the UART\r\n")
+	io.WriteString(ch, "  Ctrl-C                             cancel a transfer or resume\r\n")
+}
+
+func flushConsoleBufferedOutput(ch io.Writer, buffered *bytes.Buffer, dropped *bool) error {
+	if *dropped {
+		if _, err := io.WriteString(ch, "\r\n[console] some UART output was omitted while command mode was active\r\n"); err != nil {
+			return err
+		}
+		*dropped = false
+	}
+	if buffered.Len() == 0 {
+		return nil
+	}
+	_, err := ch.Write(buffered.Bytes())
+	buffered.Reset()
+	return err
+}
+
+func redrawConsoleCommandLine(ch io.Writer, line []byte) {
+	_, _ = io.WriteString(ch, "\r\x1b[2Kconsole> ")
+	_, _ = ch.Write(line)
+}
+
+func showConsoleCompletions(ch io.Writer, line []byte, candidates []string) {
+	if len(candidates) <= 1 {
+		return
+	}
+	_, _ = io.WriteString(ch, "\r\n")
+	_, _ = io.WriteString(ch, formatCompletionCandidates(candidates))
+	redrawConsoleCommandLine(ch, line)
+}
+
+func resolveCtrlAEscape(next byte) (forward []byte, xmodemSend bool) {
+	switch next {
+	case 0x13: // Ctrl-S
+		return nil, true
+	case 0x01: // Ctrl-A Ctrl-A sends one literal Ctrl-A.
+		return []byte{0x01}, false
+	default:
+		return []byte{0x01, next}, false
+	}
+}
+
+func followConsole(ch ssh.Channel, input io.Reader, p *seriald.ManagedPort, lease *seriald.ConsoleLease) int {
+	if snapshot := p.Snapshot(); len(snapshot) > 0 {
+		_, _ = ch.Write(snapshot)
+	}
+	updates, unsubscribe := p.Subscribe()
+	defer func() { unsubscribe() }()
+
+	pump := newConsoleInputPump(input)
+	defer pump.close()
+	pump.request()
+
+	var commandLine []byte
+	var commandCompletion tabCompletion
+	var commandEscapeBuf []byte
+	var buffered bytes.Buffer
+	commandMode := false
+	commandEscapeState := 0
+	ctrlAPending := false
+	droppedOutput := false
+	skipCommandLF := false
+
+	enterCommandMode := func(initial, message string) {
+		commandMode = true
+		ctrlAPending = false
+		commandLine = append(commandLine[:0], initial...)
+		commandCompletion.reset()
+		commandEscapeState = 0
+		commandEscapeBuf = commandEscapeBuf[:0]
+		if message != "" {
+			fmt.Fprintf(ch, "\r\n[console] %s\r\n", message)
+		} else {
+			io.WriteString(ch, "\r\n[console] command mode; type `help` for commands\r\n")
+		}
+		redrawConsoleCommandLine(ch, commandLine)
+	}
+
+	completeCommandLine := func(reverse bool) {
+		newLine, candidates, changed := commandCompletion.complete(string(commandLine), completeConsoleLine, reverse)
+		commandLine = append(commandLine[:0], newLine...)
+		if changed {
+			redrawConsoleCommandLine(ch, commandLine)
+		}
+		showConsoleCompletions(ch, commandLine, candidates)
+	}
+
+	for {
+		select {
+		case <-lease.Context().Done():
+			if errors.Is(context.Cause(lease.Context()), seriald.ErrConsoleTakenOver) {
+				_, _ = io.WriteString(ch, "\r\n[console] connection closed: ownership transferred to another session\r\n")
+				_ = ch.Close()
+			}
+			return 0
+		case event := <-pump.events:
+			if event.err != nil {
+				if !errors.Is(event.err, io.EOF) {
+					fmt.Fprintf(ch, "\r\nconsole input error: %v\r\n", event.err)
+					return 1
+				}
+				return 0
+			}
+			b := event.value
+			if skipCommandLF {
+				skipCommandLF = false
+				if b == '\n' {
+					pump.request()
+					continue
+				}
+			}
+
+			if !commandMode {
+				if ctrlAPending {
+					ctrlAPending = false
+					forward, xmodemSend := resolveCtrlAEscape(b)
+					if xmodemSend {
+						enterCommandMode("xmodem-send ", "XMODEM send: select a host file; append `1k` to use XMODEM-1K")
+					} else if len(forward) > 0 {
+						if _, err := p.Write(forward); err != nil {
+							fmt.Fprintf(ch, "\r\nconsole error: %v\r\n", err)
+							return 1
+						}
+					}
+					pump.request()
+					continue
+				}
+
+				switch b {
+				case 0x01: // Ctrl-A starts the picocom-compatible local escape sequence.
+					ctrlAPending = true
+				case 0x1d: // Ctrl-]
+					enterCommandMode("", "")
+				default:
+					if _, err := p.Write([]byte{b}); err != nil {
+						fmt.Fprintf(ch, "\r\nconsole error: %v\r\n", err)
+						return 1
+					}
+				}
+				pump.request()
+				continue
+			}
+
+			if commandEscapeState != 0 {
+				commandEscapeBuf = append(commandEscapeBuf, b)
+				switch commandEscapeState {
+				case 1:
+					if b == '[' || b == 'O' {
+						commandEscapeState = 2
+					} else {
+						commandEscapeState = 0
+						commandEscapeBuf = commandEscapeBuf[:0]
+						commandCompletion.reset()
+					}
+				case 2:
+					if b >= 0x40 && b <= 0x7e {
+						if b == 'Z' { // Shift-Tab
+							completeCommandLine(true)
+						} else {
+							commandCompletion.reset()
+						}
+						commandEscapeState = 0
+						commandEscapeBuf = commandEscapeBuf[:0]
+					}
+				}
+				pump.request()
+				continue
+			}
+			if b == 0x1b {
+				commandEscapeState = 1
+				commandEscapeBuf = commandEscapeBuf[:0]
+				pump.request()
+				continue
+			}
+
+			switch b {
+			case 0x03, 0x1d: // Ctrl-C or Ctrl-] resumes from command mode.
+				commandCompletion.reset()
+				io.WriteString(ch, "^C\r\n[console] resumed\r\n")
+				commandMode = false
+				commandLine = commandLine[:0]
+				if err := flushConsoleBufferedOutput(ch, &buffered, &droppedOutput); err != nil {
+					return 1
+				}
+			case 0x04: // Ctrl-D closes from command mode.
+				commandCompletion.reset()
+				io.WriteString(ch, "\r\n[console] closed\r\n")
+				return 0
+			case '\t':
+				completeCommandLine(false)
+			case '\r', '\n':
+				commandCompletion.reset()
+				if b == '\r' {
+					skipCommandLF = true
+				}
+				io.WriteString(ch, "\r\n")
+				command, err := parseConsoleCommand(string(commandLine))
+				commandLine = commandLine[:0]
+				if err != nil {
+					fmt.Fprintf(ch, "%v\r\nconsole> ", err)
+					break
+				}
+				switch command.kind {
+				case consoleCommandHelp:
+					writeConsoleCommandHelp(ch)
+					io.WriteString(ch, "console> ")
+				case consoleCommandResume:
+					io.WriteString(ch, "[console] resumed\r\n")
+					commandMode = false
+					if err := flushConsoleBufferedOutput(ch, &buffered, &droppedOutput); err != nil {
+						return 1
+					}
+				case consoleCommandClose:
+					io.WriteString(ch, "[console] closed\r\n")
+					return 0
+				case consoleCommandXModemSend, consoleCommandYModemSend:
+					data, readErr := os.ReadFile(command.path)
+					if readErr != nil {
+						fmt.Fprintf(ch, "cannot read file: %v\r\nconsole> ", readErr)
+						break
+					}
+					if err := flushConsoleBufferedOutput(ch, &buffered, &droppedOutput); err != nil {
+						return 1
+					}
+					unsubscribe()
+					transferErr := runConsoleSend(ch, pump, lease, command, data)
+					updates, unsubscribe = p.Subscribe()
+					if errors.Is(context.Cause(lease.Context()), seriald.ErrConsoleTakenOver) {
+						continue
+					}
+					if transferErr != nil && !errors.Is(transferErr, errConsoleTransferCanceled) {
+						fmt.Fprintf(ch, "[console] transfer failed: %v\r\n", transferErr)
+					}
+					io.WriteString(ch, "[console] resumed\r\n")
+					commandMode = false
+				}
+			case 0x08, 0x7f:
+				commandCompletion.reset()
+				if removeLastRune(&commandLine) {
+					io.WriteString(ch, "\b \b")
+				}
+			case 0x15: // Ctrl-U
+				commandCompletion.reset()
+				for removeLastRune(&commandLine) {
+					io.WriteString(ch, "\b \b")
+				}
+			default:
+				commandCompletion.reset()
+				if b >= 0x20 {
+					commandLine = append(commandLine, b)
+					_, _ = ch.Write([]byte{b})
+				}
+			}
+			pump.request()
+		case data, ok := <-updates:
+			if !ok {
+				return 0
+			}
+			if commandMode {
+				if buffered.Len()+len(data) <= maxConsoleCommandBuffer {
+					buffered.Write(data)
+				} else {
+					droppedOutput = true
+				}
+				continue
+			}
+			if _, err := ch.Write(data); err != nil {
+				return 1
+			}
+		}
+	}
+}
+
+func runConsoleSend(ch ssh.Channel, pump *consoleInputPump, lease *seriald.ConsoleLease, command consoleCommand, data []byte) error {
+	transferCtx, cancel := context.WithCancelCause(lease.Context())
+	defer cancel(context.Canceled)
+
+	label := "XMODEM send"
+	if command.kind == consoleCommandYModemSend {
+		label = "YMODEM send"
+	}
+	bar := progressbar.New(ch, label, int64(len(data)))
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		if command.kind == consoleCommandXModemSend {
+			err = lease.XModemSend(transferCtx, data, command.oneK, bar.Update)
+		} else {
+			err = lease.YModemSend(transferCtx, data, command.remoteName, bar.Update)
+		}
+		done <- err
+	}()
+
+	pump.request()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				if errors.Is(context.Cause(transferCtx), errConsoleTransferCanceled) {
+					bar.Abort("canceled")
+					return errConsoleTransferCanceled
+				}
+				bar.Abort("failed")
+				return err
+			}
+			bar.Finish()
+			if command.kind == consoleCommandYModemSend {
+				fmt.Fprintf(ch, "sent %d bytes as %s\r\n", len(data), command.remoteName)
+			} else {
+				fmt.Fprintf(ch, "sent %d bytes\r\n", len(data))
+			}
+			return nil
+		case event := <-pump.events:
+			if event.err != nil {
+				cancel(event.err)
+				continue
+			}
+			if event.value == 0x03 {
+				cancel(errConsoleTransferCanceled)
+			}
+			pump.request()
+		case <-lease.Context().Done():
+			cancel(context.Cause(lease.Context()))
 		}
 	}
 }
