@@ -5,7 +5,7 @@
 The project has two independent areas:
 
 - **Kernel/OpenWrt migration tools**: rebuild, synchronize, and export EN7523 branches as numbered OpenWrt patches.
-- **Serial daemon**: reconnect to USB serial adapters, keep persistent UART logs, split logs at boot boundaries, identify the board from U-Boot, and expose logs or writable consoles over SSH.
+- **Serial daemon**: reconnect to USB serial adapters, keep persistent UART logs, split logs immediately at EN7523 boot boundaries, and expose logs or writable consoles over SSH.
 
 The serial daemon does not require Git. Git is only required by the migration commands.
 
@@ -29,6 +29,7 @@ The serial daemon does not require Git. Git is only required by the migration co
 - Supports configurable baud rate, data bits, parity, stop bits, timeout, and read-only mode.
 - Maintains an in-memory ring buffer for each UART.
 - Maintains one per-boot log and one global append-only log for each UART.
+- Maintains one daemon-wide NDJSON global log with one JSON object per UART line.
 - Delays creation of a new log until at least 10 bytes are received or a newline is observed.
 - Provides public-key-only SSH authentication.
 - Supports interactive PTY sessions, CR/LF handling, echo, Backspace, Ctrl-C, Ctrl-D, and Ctrl-U.
@@ -132,6 +133,7 @@ Create `~/.config/en7523ctl/config.json`:
     "authorized_keys": ".ssh/authorized_keys",
     "user": "serial",
     "log_dir": ".local/state/en7523ctl",
+    "unified_global_log_file": "global/serial_global.log",
     "ring_bytes": 1048576,
     "reconnect_delay": "3s",
     "ports": [
@@ -144,8 +146,8 @@ Create `~/.config/en7523ctl/config.json`:
         "stop_bits": 1,
         "read_only": false,
         "reboot_split": true,
-        "log_file": "{hh}-{mm}_{dd}-{MM}-{yyyy}_en7523_{device}.log",
-        "global_log_file": "{name}_global.log",
+        "log_file": "{name}/boots/{yyyy}/{MM}/{dd}/{hh}-{mm}-{ss}_{unix}.log",
+        "global_log_file": "{name}/global/serial.log",
         "read_timeout": "500ms"
       }
     ]
@@ -179,6 +181,8 @@ cd "$HOME"
 
 ### Serial port configuration
 
+The daemon-level `unified_global_log_file` field configures the NDJSON global log shared by all serial ports. Relative paths are resolved inside `daemon.log_dir`.
+
 | Field             | Description                                                    |
 | ----------------- | -------------------------------------------------------------- |
 | `name`            | Stable logical name used by SSH commands and log templates.    |
@@ -195,7 +199,7 @@ cd "$HOME"
 
 ## Log file templates
 
-`log_file` and `global_log_file` support these placeholders:
+`daemon.ports[].log_file` and `daemon.ports[].global_log_file` support these placeholders:
 
 | Placeholder | Value                                                                  |
 | ----------- | ---------------------------------------------------------------------- |
@@ -208,31 +212,26 @@ cd "$HOME"
 | `{ss}`      | Second.                                                                |
 | `{unix}`    | Unix timestamp.                                                        |
 | `{name}`    | Logical port name.                                                     |
-| `{device}`  | Physical TTY name initially; U-Boot model for finalized per-boot logs. |
+| `{device}`  | Physical TTY basename, for example `ttyUSB0`.                         |
 | `{baud}`    | Configured baud rate.                                                  |
+
+`daemon.unified_global_log_file` supports the time placeholders only: `{yyyy}`, `{yy}`, `{MM}`, `{dd}`, `{hh}`, `{mm}`, `{ss}`, and `{unix}`.
 
 All substituted tokens are sanitized before becoming part of a filename. Slashes, spaces, parentheses, and other unsafe characters are replaced with underscores.
 
-Example template:
+Example template using one subdirectory per logical UART and date:
 
 ```json
-"log_file": "{hh}-{mm}_{dd}-{MM}-{yyyy}_en7523_{device}.log"
+"log_file": "{name}/boots/{yyyy}/{MM}/{dd}/{hh}-{mm}-{ss}_{unix}.log"
 ```
 
-After detecting:
+For port `en7523`, it produces a path similar to:
 
 ```text
-U-Boot 2026.01-OpenWrt-r35153-918c198643f
-Model: MikroTik E60iUGS (hEX S 2025)
+en7523/boots/2026/07/25/14-32-08_1785000728.log
 ```
 
-it produces a filename similar to:
-
-```text
-15-06_29-06-2026_en7523_MikroTik_E60iUGS__hEX_S_2025_.log
-```
-
-Include `{ss}` or `{unix}` when multiple boots may occur within the same minute.
+The log path is determined entirely by the configuration. UART output, including U-Boot's `Model:` line, is not inspected and never changes the file name. Include `{ss}` or `{unix}` to avoid collisions between boots close together.
 
 ## Per-boot log splitting
 
@@ -243,43 +242,51 @@ Secure key does not exist
 EN7523DRAMC
 ```
 
-The previous boot log ends immediately before the marker. Bytes starting at the marker are buffered until the daemon observes both:
+The previous boot log ends immediately before the marker. A new log path is selected immediately, and every byte starting at the marker is written to the new file. No U-Boot banner or `Model:` line is required.
 
-```text
-U-Boot 20...
-Model: ...
-```
+The EN7523 ROM normally prints both markers during one startup. When `EN7523DRAMC` follows `Secure key does not exist` within 30 seconds, it is treated as the companion marker of the same startup. Other markers, including another secure-key marker during a rapid reboot loop, still start a new log.
 
-The daemon then:
+If a generated path already exists, the daemon appends a numeric suffix such as `_2` instead of mixing two boots in one file.
 
-1. derives `{device}` from the `Model:` value;
-2. opens the final model-based log path;
-3. writes every buffered byte starting at the boot marker;
-4. continues appending subsequent UART output to that file.
+## Global UART logs
 
-This preserves the DRAM initialization output and all lines printed before the U-Boot model is known.
-
-If the daemon starts after the boot marker has already passed, it initially writes to a physical-device-based path. When the U-Boot banner and model are detected, it relocates or merges the existing content into the model-based path.
-
-If the process stops before a model is detected, the pending boot is saved under the physical TTY identity rather than discarded.
-
-## Global UART log
-
-Every port has an independent global log, normally:
+Every port has an independent raw global log, normally:
 
 ```json
-"global_log_file": "{name}_global.log"
+"global_log_file": "{name}/global/serial.log"
 ```
 
-The global log:
+The per-port global log:
 
 - contains all UART bytes across every boot;
 - is not split on reboot markers;
-- is not renamed after U-Boot model detection;
+- is never renamed from UART content;
 - is opened in append mode;
 - survives TTY reconnects and daemon restarts.
 
-The global log is written before the per-boot log processing, providing a continuous raw history even if model detection or per-boot rotation fails.
+The per-port global log is written before per-boot rotation, providing a continuous raw history even if log splitting fails.
+
+The daemon also maintains one NDJSON global log shared by all ports, configured with:
+
+```json
+"unified_global_log_file": "global/serial_global.log"
+```
+
+This log stores one JSON object per UART line, without wrapping the records in an array:
+
+```json
+{"time":"2026-07-16T10:30:00-03:00","port":"en7523","serial_device":"usb-1a86_USB_Serial-if00-port0","device":"/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0","line":"U-Boot 2026.01-OpenWrt-r35153"}
+{"time":"2026-07-16T10:30:01-03:00","port":"en7523","serial_device":"usb-1a86_USB_Serial-if00-port0","device":"/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0","line":"Linux booting..."}
+```
+
+Use the per-port global log when exact raw bytes matter. Use the unified global log when processing or comparing events across multiple serial devices.
+
+When read through SSH, `unified-global-log` renders the NDJSON records in a Docker Compose-like format:
+
+```text
+en7523       | U-Boot 2026.01-OpenWrt-r35153
+en7523       | Linux booting...
+```
 
 ## Lazy log creation
 
@@ -310,6 +317,13 @@ Connect with the SSH username configured in `daemon.user`:
 ssh -p 2222 serial@localhost
 ```
 
+When the SSH client allocates a PTY, the interactive shell provides a small terminal UI:
+
+- `Tab` autocompletes commands, serial port names, and known options such as `-f` / `--follow`.
+- `Up` and `Down` navigate command history.
+- `Ctrl-C` cancels the current input line or detaches from follow/attach modes.
+- `Ctrl-D` exits an empty prompt.
+
 Interactive commands:
 
 ```text
@@ -317,9 +331,10 @@ help
 list
 status
 tail <name> [bytes]
-log <name> [tail-bytes]
-global-log <name> [tail-bytes]
-all-log <name> [tail-bytes]
+log <name> [-f] [tail-bytes]
+global-log <name> [-f] [tail-bytes]
+all-log <name> [-f] [tail-bytes]
+unified-global-log [-f] [tail-bytes]
 attach <name>
 console <name>
 xmodem-send <name> <file> [1k]
@@ -331,10 +346,11 @@ exit
 
 Command behavior:
 
-- `list` and `status` show connection state, TTY path, byte count, current per-boot log, global log, and last error.
+- `list` and `status` show connection state, TTY path, byte count, current per-boot log, global log, unified global log, and last error.
 - `tail` reads the in-memory ring buffer.
-- `log` reads the current per-boot log. Supplying a byte count returns only the end of the file.
-- `global-log` and `all-log` read the continuous append-only UART history.
+- `log` reads the current per-boot log. Supplying a byte count returns only the end of the file. Add `-f` or `--follow` to keep streaming new UART data.
+- `global-log` and `all-log` read the continuous append-only raw UART history for one port. Add `-f` or `--follow` to keep streaming new UART data.
+- `unified-global-log` reads the daemon-wide UART history rendered like Docker Compose logs. Add `-f` or `--follow` to keep streaming new lines.
 - `attach` follows new UART output without allowing writes. Press Ctrl-C to detach.
 - `console` provides bidirectional UART access. Press Ctrl-] to detach.
 - `xmodem-send`, `xmodem-receive`, `ymodem-send`, and `ymodem-receive` transfer files between the daemon host and the device UART.
@@ -349,6 +365,8 @@ ssh -p 2222 serial@localhost status
 ssh -p 2222 serial@localhost 'tail en7523 65536'
 ssh -p 2222 serial@localhost 'log en7523 1048576'
 ssh -p 2222 serial@localhost 'global-log en7523 1048576'
+ssh -p 2222 serial@localhost 'unified-global-log 1048576'
+ssh -p 2222 serial@localhost 'unified-global-log -f 1048576'
 ssh -p 2222 serial@localhost 'xmodem-send en7523 /tmp/firmware.bin 1k'
 ```
 

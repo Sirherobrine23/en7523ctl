@@ -20,6 +20,7 @@
     "authorized_keys": "/etc/en7523ctl/authorized_keys",
     "user": "serial",
     "log_dir": "/var/log/en7523ctl",
+    "unified_global_log_file": "global/serial_global.log",
     "ring_bytes": 1048576,
     "reconnect_delay": "3s",
     "ports": [
@@ -32,7 +33,8 @@
         "stop_bits": 1,
         "read_only": false,
         "reboot_split": true,
-        "log_file": "{hh}-{mm}_{dd}-{MM}-{yyyy}_en7523_{device}.log",
+        "log_file": "{name}/boots/{yyyy}/{MM}/{dd}/{hh}-{mm}-{ss}_{unix}.log",
+        "global_log_file": "{name}/global/serial.log",
         "read_timeout": "500ms"
       }
     ]

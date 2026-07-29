@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +75,69 @@ func TestLineReaderInterruptAndEOF(t *testing.T) {
 	}
 	if _, err := r.ReadLine(); !errors.Is(err, io.EOF) {
 		t.Fatalf("EOF err = %v", err)
+	}
+}
+
+func TestLineReaderTabCompletion(t *testing.T) {
+	var output bytes.Buffer
+	r := newLineReader(bufio.NewReader(bytes.NewBufferString("sta\t\r")), &output, true)
+	r.SetCompleter(func(line string) completionResult {
+		if line == "sta" {
+			return completionResult{Line: "status ", Candidates: []string{"status"}}
+		}
+		return completionResult{}
+	})
+
+	line, err := r.ReadLinePrompt("en7523> ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line != "status " {
+		t.Fatalf("line = %q, want status with trailing space", line)
+	}
+	if !strings.Contains(output.String(), "\r\x1b[2Ken7523> status ") {
+		t.Fatalf("completion did not redraw prompt: %q", output.String())
+	}
+}
+
+func TestLineReaderHistoryNavigation(t *testing.T) {
+	var output bytes.Buffer
+	input := bytes.NewBufferString("status\r\x1b[A\r")
+	r := newLineReader(bufio.NewReader(input), &output, true)
+
+	first, err := r.ReadLinePrompt("en7523> ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := r.ReadLinePrompt("en7523> ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != "status" || second != "status" {
+		t.Fatalf("history = first %q second %q, want status/status", first, second)
+	}
+}
+
+func TestParseFollowTailArgs(t *testing.T) {
+	cases := []struct {
+		args       []string
+		wantFollow bool
+		wantTail   string
+		wantOK     bool
+	}{
+		{nil, false, "", true},
+		{[]string{"-f"}, true, "", true},
+		{[]string{"--follow", "1024"}, true, "1024", true},
+		{[]string{"1024", "-f"}, true, "1024", true},
+		{[]string{"1024"}, false, "1024", true},
+		{[]string{"1024", "2048"}, false, "", false},
+		{[]string{"-f", "--follow"}, false, "", false},
+	}
+	for _, tc := range cases {
+		gotFollow, gotTail, gotOK := parseFollowTailArgs(tc.args)
+		if gotFollow != tc.wantFollow || gotTail != tc.wantTail || gotOK != tc.wantOK {
+			t.Fatalf("parseFollowTailArgs(%v) = follow=%v tail=%q ok=%v, want follow=%v tail=%q ok=%v",
+				tc.args, gotFollow, gotTail, gotOK, tc.wantFollow, tc.wantTail, tc.wantOK)
+		}
 	}
 }

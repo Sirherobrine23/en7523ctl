@@ -1,6 +1,7 @@
 package seriald
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -32,9 +33,10 @@ type PortStatus struct {
 }
 
 type ManagedPort struct {
-	cfg    config.SerialPort
-	logDir string
-	ring   *ByteRing
+	cfg     config.SerialPort
+	logDir  string
+	ring    *ByteRing
+	unified *unifiedGlobalLog
 
 	showUartLog   bool
 	uartPrintChan chan []byte
@@ -54,14 +56,28 @@ type ManagedPort struct {
 }
 
 type Hub struct {
-	ports map[string]*ManagedPort
-	delay time.Duration
+	ports   map[string]*ManagedPort
+	delay   time.Duration
+	unified *unifiedGlobalLog
 }
 
 func NewHub(cfg config.DaemonConfig, showUartLog bool) (*Hub, error) {
 	h := &Hub{
 		ports: make(map[string]*ManagedPort),
 		delay: cfg.ReconnectDelay.Duration,
+	}
+	if cfg.UnifiedGlobalLogFile != "" {
+		path := formatDaemonLogFile(cfg.UnifiedGlobalLogFile, time.Now())
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cfg.LogDir, path)
+		}
+		unified, err := newUnifiedGlobalLog(path, func(openedPath string) {
+			log.Printf("serial unified_global_log=%s", openedPath)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("open unified serial global log: %w", err)
+		}
+		h.unified = unified
 	}
 
 	for _, pc := range cfg.Ports {
@@ -78,6 +94,7 @@ func NewHub(cfg config.DaemonConfig, showUartLog bool) (*Hub, error) {
 			device:      pc.Device,
 			subs:        make(map[chan []byte]struct{}),
 			showUartLog: showUartLog,
+			unified:     h.unified,
 		}
 		if showUartLog {
 			h.ports[pc.Name].uartPrintChan = make(chan []byte, 100)
@@ -88,6 +105,9 @@ func NewHub(cfg config.DaemonConfig, showUartLog bool) (*Hub, error) {
 
 func (h *Hub) Run(ctx context.Context) {
 	for _, p := range h.ports {
+		if p.showUartLog && p.uartPrintChan != nil {
+			go p.printLog(ctx)
+		}
 		go p.run(ctx, h.delay)
 	}
 }
@@ -108,6 +128,39 @@ func (h *Hub) Names() []string {
 }
 
 func (h *Hub) Port(name string) (*ManagedPort, bool) { p, ok := h.ports[name]; return p, ok }
+
+func (h *Hub) UnifiedGlobalLogFile() string {
+	if h == nil || h.unified == nil {
+		return ""
+	}
+	return h.unified.Path()
+}
+
+// CopyUnifiedGlobalLog copies the daemon-wide annotated UART log to dst. When
+// tailBytes is positive, only the final tailBytes bytes are copied.
+func (h *Hub) CopyUnifiedGlobalLog(dst io.Writer, tailBytes int64) error {
+	if h == nil || h.unified == nil || h.unified.Path() == "" {
+		return errors.New("unified serial global log is disabled")
+	}
+	return copyLogPath(dst, h.unified.Path(), tailBytes, "unified serial global log has not been created yet")
+}
+
+// CopyUnifiedGlobalLogCompose copies the daemon-wide NDJSON UART log rendered
+// in a Docker Compose-like display format: "<port> | <line>".
+func (h *Hub) CopyUnifiedGlobalLogCompose(dst io.Writer, tailBytes int64) error {
+	if h == nil || h.unified == nil || h.unified.Path() == "" {
+		return errors.New("unified serial global log is disabled")
+	}
+	return copyUnifiedLogComposePath(dst, h.unified.Path(), tailBytes)
+}
+
+func (h *Hub) SubscribeUnifiedGlobalLog() (<-chan []byte, func(), error) {
+	if h == nil || h.unified == nil {
+		return nil, nil, errors.New("unified serial global log is disabled")
+	}
+	ch, unsubscribe := h.unified.Subscribe()
+	return ch, unsubscribe, nil
+}
 
 func (p *ManagedPort) Status() PortStatus {
 	p.mu.RLock()
@@ -171,6 +224,9 @@ func copyLogPath(dst io.Writer, path string, tailBytes int64, emptyMessage strin
 	}
 	f, err := os.Open(path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New(emptyMessage)
+		}
 		return err
 	}
 	defer f.Close()
@@ -187,6 +243,59 @@ func copyLogPath(dst io.Writer, path string, tailBytes int64, emptyMessage strin
 	}
 	_, err = io.Copy(dst, f)
 	return err
+}
+
+func copyUnifiedLogComposePath(dst io.Writer, path string, tailBytes int64) error {
+	if path == "" {
+		return errors.New("unified serial global log has not been created yet")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("unified serial global log has not been created yet")
+		}
+		return err
+	}
+	defer f.Close()
+
+	discardPartial := false
+	if tailBytes > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Size() > tailBytes {
+			if _, err := f.Seek(-tailBytes, io.SeekEnd); err != nil {
+				return err
+			}
+			discardPartial = true
+		}
+	}
+
+	reader := bufio.NewReader(f)
+	if discardPartial {
+		if _, err := reader.ReadBytes('\n'); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+	}
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			rendered, renderErr := RenderUnifiedGlobalLogCompose(line)
+			if renderErr != nil {
+				return renderErr
+			}
+			if _, writeErr := dst.Write(rendered); writeErr != nil {
+				return writeErr
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func (p *ManagedPort) Subscribe() (<-chan []byte, func()) {
@@ -253,24 +362,34 @@ func (p *ManagedPort) run(ctx context.Context, delay time.Duration) {
 			continue
 		}
 		p.setConnected(port, device)
-		log.Printf("serial %s connected to %s at %d baud", p.cfg.Name, device, p.cfg.Baud)
+		log.Printf("serial port=%q serial_device=%q device=%q connected baud=%d", p.cfg.Name, serialDeviceID(device), device, p.cfg.Baud)
 		err = p.readLoop(ctx, port, device)
 		p.detachPort(port, err)
 		_ = port.Close()
 		if ctx.Err() != nil {
 			return
 		}
-		log.Printf("serial %s disconnected: %v", p.cfg.Name, err)
+		log.Printf("serial port=%q serial_device=%q device=%q disconnected error=%q", p.cfg.Name, serialDeviceID(device), device, err)
 		if !sleepContext(ctx, delay) {
 			return
 		}
 	}
 }
 
-func (p *ManagedPort) printLog() {
+func (p *ManagedPort) printLog(ctx context.Context) {
 	var buf []byte
 
-	for chunk := range p.uartPrintChan {
+	for {
+		var chunk []byte
+		select {
+		case <-ctx.Done():
+			return
+		case data, ok := <-p.uartPrintChan:
+			if !ok {
+				return
+			}
+			chunk = data
+		}
 		buf = append(buf, chunk...)
 		for {
 			bef, aft, found := bytes.Cut(buf, []byte("\n"))
@@ -280,7 +399,8 @@ func (p *ManagedPort) printLog() {
 			buf = aft
 
 			bef = bytes.TrimSuffix(bef, []byte("\r"))
-			log.Printf("uart %s: %q", p.device, bef)
+			st := p.Status()
+			log.Printf("uart port=%q serial_device=%q device=%q data=%q", st.Name, serialDeviceID(st.Device), st.Device, bef)
 		}
 	}
 }
@@ -291,7 +411,6 @@ func (p *ManagedPort) readLoop(ctx context.Context, port serial.Port, device str
 		return err
 	}
 	defer logFile.Close()
-	go p.printLog()
 	buf := make([]byte, 4096)
 	for {
 		if ctx.Err() != nil {

@@ -15,11 +15,14 @@ import (
 //
 // Both sinks are lazy: a missing file is created only after at least 10 bytes
 // have accumulated or a newline is received. The global sink is written first
-// so the raw UART stream remains preserved even if identification or rotation
-// of the per-boot sink fails.
+// so the raw UART stream remains preserved even if rotation of the per-boot
+// sink fails.
 type serialLogWriter struct {
-	global *lazyLogFile
-	boot   *bootLogWriter
+	port           *ManagedPort
+	physicalDevice string
+	global         *lazyLogFile
+	boot           *bootLogWriter
+	unified        *unifiedGlobalLog
 }
 
 func newSerialLogWriter(port *ManagedPort, physicalDevice string, now time.Time) (*serialLogWriter, error) {
@@ -31,7 +34,7 @@ func newSerialLogWriter(port *ManagedPort, physicalDevice string, now time.Time)
 
 	globalFile, err := newLazyLogFile(globalPath, func(path string) {
 		port.setGlobalLog(path)
-		log.Printf("serial %s global log %s", port.cfg.Name, path)
+		log.Printf("serial port=%q serial_device=%q global_log=%s", port.cfg.Name, serialDeviceID(physicalDevice), path)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open global serial log: %w", err)
@@ -43,7 +46,13 @@ func newSerialLogWriter(port *ManagedPort, physicalDevice string, now time.Time)
 		return nil, err
 	}
 
-	return &serialLogWriter{global: globalFile, boot: boot}, nil
+	return &serialLogWriter{
+		port:           port,
+		physicalDevice: physicalDevice,
+		global:         globalFile,
+		boot:           boot,
+		unified:        port.unified,
+	}, nil
 }
 
 func (w *serialLogWriter) Write(data []byte) (int, error) {
@@ -60,6 +69,11 @@ func (w *serialLogWriter) writeAt(data []byte, now time.Time) error {
 	if _, err := w.global.Write(data); err != nil {
 		return fmt.Errorf("write global serial log: %w", err)
 	}
+	if w.unified != nil {
+		if err := w.unified.Write(w.port.cfg.Name, w.physicalDevice, data, now); err != nil {
+			return fmt.Errorf("write unified global serial log: %w", err)
+		}
+	}
 	if err := w.boot.writeAt(data, now); err != nil {
 		return fmt.Errorf("write per-boot serial log: %w", err)
 	}
@@ -73,6 +87,9 @@ func (w *serialLogWriter) Close() error {
 	var bootErr, globalErr error
 	if w.boot != nil {
 		bootErr = w.boot.Close()
+	}
+	if w.unified != nil {
+		globalErr = errors.Join(globalErr, w.unified.Flush(w.port.cfg.Name, w.physicalDevice, time.Now()))
 	}
 	if w.global != nil {
 		globalErr = w.global.Close()

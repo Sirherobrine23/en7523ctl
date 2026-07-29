@@ -31,14 +31,15 @@ type MigrationConfig struct {
 }
 
 type DaemonConfig struct {
-	Listen         string       `json:"listen"`
-	HostKey        string       `json:"host_key"`
-	AuthorizedKeys string       `json:"authorized_keys"`
-	User           string       `json:"user"`
-	LogDir         string       `json:"log_dir"`
-	RingBytes      int          `json:"ring_bytes"`
-	ReconnectDelay Duration     `json:"reconnect_delay"`
-	Ports          []SerialPort `json:"ports"`
+	Listen               string       `json:"listen"`
+	HostKey              string       `json:"host_key"`
+	AuthorizedKeys       string       `json:"authorized_keys"`
+	User                 string       `json:"user"`
+	LogDir               string       `json:"log_dir"`
+	UnifiedGlobalLogFile string       `json:"unified_global_log_file"`
+	RingBytes            int          `json:"ring_bytes"`
+	ReconnectDelay       Duration     `json:"reconnect_delay"`
+	Ports                []SerialPort `json:"ports"`
 }
 
 type SerialPort struct {
@@ -96,12 +97,13 @@ func Default() Config {
 			PatcherSource:            0,
 		},
 		Daemon: DaemonConfig{
-			Listen:         "0.0.0.0:2222",
-			HostKey:        "/etc/en7523ctl/ssh_host_ed25519_key",
-			AuthorizedKeys: "/etc/en7523ctl/authorized_keys",
-			LogDir:         "/var/log/en7523ctl",
-			RingBytes:      1 << 20,
-			ReconnectDelay: Duration{3 * time.Second},
+			Listen:               "0.0.0.0:2222",
+			HostKey:              "/etc/en7523ctl/ssh_host_ed25519_key",
+			AuthorizedKeys:       "/etc/en7523ctl/authorized_keys",
+			LogDir:               "/var/log/en7523ctl",
+			UnifiedGlobalLogFile: "global/serial_global.log",
+			RingBytes:            1 << 20,
+			ReconnectDelay:       Duration{3 * time.Second},
 		},
 	}
 }
@@ -154,6 +156,9 @@ func (c *Config) Normalize() {
 	if c.Daemon.LogDir == "" {
 		c.Daemon.LogDir = "/var/log/en7523ctl"
 	}
+	if c.Daemon.UnifiedGlobalLogFile == "" {
+		c.Daemon.UnifiedGlobalLogFile = "global/serial_global.log"
+	}
 	if strings.HasPrefix(c.Daemon.AuthorizedKeys, "~") {
 		if userDir, err := os.UserHomeDir(); err == nil {
 			c.Daemon.AuthorizedKeys = strings.Replace(c.Daemon.AuthorizedKeys, "~", userDir, 1)
@@ -173,8 +178,11 @@ func (c *Config) Normalize() {
 		if p.Parity == "" {
 			p.Parity = "none"
 		}
+		if p.LogFile == "" {
+			p.LogFile = "{name}/boots/{yyyy}/{MM}/{dd}/{hh}-{mm}-{ss}_{unix}.log"
+		}
 		if p.GlobalLogFile == "" {
-			p.GlobalLogFile = "{name}_global.log"
+			p.GlobalLogFile = "{name}/global/serial.log"
 		}
 		if p.ReadTimeout.Duration <= 0 {
 			p.ReadTimeout.Duration = 500 * time.Millisecond

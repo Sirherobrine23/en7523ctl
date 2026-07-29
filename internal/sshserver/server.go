@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -155,12 +156,18 @@ func (s *Server) handleSession(parent context.Context, conn *ssh.ServerConn, ch 
 }
 
 func (s *Server) shell(ctx context.Context, ch ssh.Channel, hasPTY bool) int {
-	io.WriteString(ch, "en7523ctl serial console\r\nType 'help' for commands.\r\n")
+	if hasPTY {
+		s.printTUIHeader(ch)
+	} else {
+		io.WriteString(ch, "en7523ctl serial console\r\nType 'help' for commands.\r\n")
+	}
 	r := bufio.NewReader(ch)
 	terminal := newLineReader(r, ch, hasPTY)
+	if hasPTY {
+		terminal.SetCompleter(s.completeShellLine)
+	}
 	for {
-		io.WriteString(ch, "\nen7523> ")
-		line, err := terminal.ReadLine()
+		line, err := terminal.ReadLinePrompt("en7523> ")
 		if err != nil {
 			if errors.Is(err, errLineInterrupted) {
 				continue
@@ -184,15 +191,159 @@ func (s *Server) shell(ctx context.Context, ch ssh.Channel, hasPTY bool) int {
 	}
 }
 
+func (s *Server) printTUIHeader(ch ssh.Channel) {
+	io.WriteString(ch, "\r\n")
+	io.WriteString(ch, "en7523ctl serial console\r\n")
+	io.WriteString(ch, "Tab: autocomplete  Up/Down: history  Ctrl-C: cancel/follow detach  Ctrl-D: exit\r\n")
+	io.WriteString(ch, "Type 'help' for commands or 'status' for ports.\r\n\r\n")
+}
+
+var shellCommands = []string{
+	"help",
+	"status",
+	"list",
+	"tail",
+	"log",
+	"global-log",
+	"all-log",
+	"unified-global-log",
+	"attach",
+	"console",
+	"xmodem-send",
+	"xmodem-receive",
+	"ymodem-send",
+	"ymodem-receive",
+	"exit",
+	"quit",
+}
+
+var followOptions = []string{"-f", "--follow"}
+
+func (s *Server) completeShellLine(line string) completionResult {
+	trailingSpace := strings.HasSuffix(line, " ")
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return completionResult{Candidates: shellCommands}
+	}
+
+	index := len(fields) - 1
+	current := fields[index]
+	if trailingSpace {
+		index = len(fields)
+		current = ""
+	}
+
+	if index == 0 {
+		return completeToken(line, current, shellCommands, true)
+	}
+
+	cmd := fields[0]
+	switch cmd {
+	case "help", "?":
+		return completeToken(line, current, shellCommands, false)
+	case "tail", "log", "global-log", "all-log", "attach", "console", "monitor",
+		"xmodem-send", "xmodem-receive", "ymodem-send", "ymodem-receive":
+		if index == 1 {
+			return completeToken(line, current, s.hub.Names(), true)
+		}
+		if isFollowCommand(cmd) && strings.HasPrefix(current, "-") {
+			return completeToken(line, current, followOptions, true)
+		}
+	case "unified-global-log", "daemon-global-log":
+		if strings.HasPrefix(current, "-") {
+			return completeToken(line, current, followOptions, true)
+		}
+	}
+	return completionResult{}
+}
+
+func isFollowCommand(cmd string) bool {
+	switch cmd {
+	case "log", "global-log", "all-log":
+		return true
+	default:
+		return false
+	}
+}
+
+func completeToken(line, current string, candidates []string, addSpace bool) completionResult {
+	matches := matchingCandidates(current, candidates)
+	if len(matches) == 0 {
+		return completionResult{}
+	}
+	result := completionResult{Candidates: matches}
+	completed := longestCommonPrefix(matches)
+	if len(matches) == 1 {
+		completed = matches[0]
+	}
+	if completed != "" && completed != current {
+		result.Line = replaceCurrentToken(line, current, completed, len(matches) == 1 && addSpace)
+	} else if len(matches) == 1 && addSpace && !strings.HasSuffix(line, " ") {
+		result.Line = replaceCurrentToken(line, current, completed, true)
+	}
+	return result
+}
+
+func matchingCandidates(prefix string, candidates []string) []string {
+	out := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		if strings.HasPrefix(candidate, prefix) {
+			out = append(out, candidate)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func longestCommonPrefix(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	prefix := values[0]
+	for _, value := range values[1:] {
+		for !strings.HasPrefix(value, prefix) {
+			if prefix == "" {
+				return ""
+			}
+			prefix = prefix[:len(prefix)-1]
+		}
+	}
+	return prefix
+}
+
+func replaceCurrentToken(line, current, completed string, addSpace bool) string {
+	if strings.HasSuffix(line, " ") && current == "" {
+		if addSpace {
+			return line + completed + " "
+		}
+		return line + completed
+	}
+	at := strings.LastIndex(line, current)
+	if at < 0 {
+		if addSpace {
+			return completed + " "
+		}
+		return completed
+	}
+	out := line[:at] + completed + line[at+len(current):]
+	if addSpace && !strings.HasSuffix(out, " ") {
+		out += " "
+	}
+	return out
+}
+
 func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, args []string) int {
 	if len(args) == 0 {
 		return 0
 	}
 	switch args[0] {
 	case "help", "?":
-		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [bytes]                  read current per-boot log\r\n  global-log <name> [bytes]           read append-only log with all UART data\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name>                      read/write console; Ctrl-] detaches\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM\r\n  xmodem-receive <name> <file>        receive file with XMODEM\r\n  ymodem-send <name> <file> [name]    send file with YMODEM\r\n  ymodem-receive <name> <dir>         receive file with YMODEM\r\n  exit                                close shell\r\n")
+		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [-f] [bytes]             read current per-boot log\r\n  global-log <name> [-f] [bytes]      read append-only raw log for one UART\r\n  unified-global-log [-f] [bytes]     read daemon-wide NDJSON UART log\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name>                      read/write console; Ctrl-] detaches\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM\r\n  xmodem-receive <name> <file>        receive file with XMODEM\r\n  ymodem-send <name> <file> [name]    send file with YMODEM\r\n  ymodem-receive <name> <dir>         receive file with YMODEM\r\n  exit                                close shell\r\n")
 		return 0
 	case "list", "status":
+		if path := s.hub.UnifiedGlobalLogFile(); path != "" {
+			fmt.Fprintf(ch, "unified_global_log=%q\r\n", path)
+		}
 		for _, name := range s.hub.Names() {
 			p, _ := s.hub.Port(name)
 			st := p.Status()
@@ -239,8 +390,13 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 		_, _ = ch.Write(p.Tail(n))
 		return 0
 	case "log":
-		if len(args) < 2 || len(args) > 3 {
-			io.WriteString(ch, "usage: log <name> [tail-bytes]\r\n")
+		if len(args) < 2 {
+			io.WriteString(ch, "usage: log <name> [-f|--follow] [tail-bytes]\r\n")
+			return 2
+		}
+		followLogs, tailArg, ok := parseFollowTailArgs(args[2:])
+		if !ok {
+			io.WriteString(ch, "usage: log <name> [-f|--follow] [tail-bytes]\r\n")
 			return 2
 		}
 		p, ok := s.hub.Port(args[1])
@@ -249,13 +405,16 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 			return 1
 		}
 		var tailBytes int64
-		if len(args) == 3 {
-			parsed, err := strconv.ParseInt(args[2], 10, 64)
+		if tailArg != "" {
+			parsed, err := strconv.ParseInt(tailArg, 10, 64)
 			if err != nil || parsed < 0 {
 				io.WriteString(ch, "invalid byte count\r\n")
 				return 2
 			}
 			tailBytes = parsed
+		}
+		if followLogs {
+			return followPortLog(ctx, ch, input, p, p.CopyLog, tailBytes)
 		}
 		if err := p.CopyLog(ch, tailBytes); err != nil {
 			fmt.Fprintf(ch, "cannot read persistent log: %v\r\n", err)
@@ -263,8 +422,13 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 		}
 		return 0
 	case "global-log", "all-log":
-		if len(args) < 2 || len(args) > 3 {
-			io.WriteString(ch, "usage: global-log <name> [tail-bytes]\r\n")
+		if len(args) < 2 {
+			io.WriteString(ch, "usage: global-log <name> [-f|--follow] [tail-bytes]\r\n")
+			return 2
+		}
+		followLogs, tailArg, ok := parseFollowTailArgs(args[2:])
+		if !ok {
+			io.WriteString(ch, "usage: global-log <name> [-f|--follow] [tail-bytes]\r\n")
 			return 2
 		}
 		p, ok := s.hub.Port(args[1])
@@ -273,16 +437,42 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 			return 1
 		}
 		var tailBytes int64
-		if len(args) == 3 {
-			parsed, err := strconv.ParseInt(args[2], 10, 64)
+		if tailArg != "" {
+			parsed, err := strconv.ParseInt(tailArg, 10, 64)
 			if err != nil || parsed < 0 {
 				io.WriteString(ch, "invalid byte count\r\n")
 				return 2
 			}
 			tailBytes = parsed
 		}
+		if followLogs {
+			return followPortLog(ctx, ch, input, p, p.CopyGlobalLog, tailBytes)
+		}
 		if err := p.CopyGlobalLog(ch, tailBytes); err != nil {
 			fmt.Fprintf(ch, "cannot read global serial log: %v\r\n", err)
+			return 1
+		}
+		return 0
+	case "unified-global-log", "daemon-global-log":
+		followLogs, tailArg, ok := parseFollowTailArgs(args[1:])
+		if !ok {
+			io.WriteString(ch, "usage: unified-global-log [-f|--follow] [tail-bytes]\r\n")
+			return 2
+		}
+		var tailBytes int64
+		if tailArg != "" {
+			parsed, err := strconv.ParseInt(tailArg, 10, 64)
+			if err != nil || parsed < 0 {
+				io.WriteString(ch, "invalid byte count\r\n")
+				return 2
+			}
+			tailBytes = parsed
+		}
+		if followLogs {
+			return followUnifiedGlobalLog(ctx, ch, input, s.hub, tailBytes)
+		}
+		if err := s.hub.CopyUnifiedGlobalLogCompose(ch, tailBytes); err != nil {
+			fmt.Fprintf(ch, "cannot read unified serial global log: %v\r\n", err)
 			return 1
 		}
 		return 0
@@ -475,6 +665,114 @@ func follow(parent context.Context, ch ssh.Channel, input io.Reader, p *seriald.
 			}
 		}
 	}
+}
+
+func parseFollowTailArgs(args []string) (bool, string, bool) {
+	var follow bool
+	var tail string
+	for _, arg := range args {
+		switch arg {
+		case "-f", "--follow":
+			if follow {
+				return false, "", false
+			}
+			follow = true
+		default:
+			if tail != "" {
+				return false, "", false
+			}
+			tail = arg
+		}
+	}
+	return follow, tail, true
+}
+
+func followPortLog(parent context.Context, ch ssh.Channel, input io.Reader, p *seriald.ManagedPort, copyInitial func(io.Writer, int64) error, tailBytes int64) int {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	updates, unsubscribe := p.Subscribe()
+	defer unsubscribe()
+	if err := copyInitial(ch, tailBytes); err != nil {
+		fmt.Fprintf(ch, "waiting for new serial log data: %v\r\n", err)
+	}
+	inputErr := watchDetach(input, byte(3))
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case err := <-inputErr:
+			if err != nil && !errors.Is(err, io.EOF) {
+				fmt.Fprintf(ch, "\r\nfollow error: %v\r\n", err)
+				return 1
+			}
+			return 0
+		case data, ok := <-updates:
+			if !ok {
+				return 0
+			}
+			if _, err := ch.Write(data); err != nil {
+				return 1
+			}
+		}
+	}
+}
+
+func followUnifiedGlobalLog(parent context.Context, ch ssh.Channel, input io.Reader, hub *seriald.Hub, tailBytes int64) int {
+	updates, unsubscribe, err := hub.SubscribeUnifiedGlobalLog()
+	if err != nil {
+		fmt.Fprintf(ch, "cannot follow unified serial global log: %v\r\n", err)
+		return 1
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	defer unsubscribe()
+	if err := hub.CopyUnifiedGlobalLogCompose(ch, tailBytes); err != nil {
+		fmt.Fprintf(ch, "waiting for new unified serial global log data: %v\r\n", err)
+	}
+	inputErr := watchDetach(input, byte(3))
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case err := <-inputErr:
+			if err != nil && !errors.Is(err, io.EOF) {
+				fmt.Fprintf(ch, "\r\nfollow error: %v\r\n", err)
+				return 1
+			}
+			return 0
+		case data, ok := <-updates:
+			if !ok {
+				return 0
+			}
+			rendered, err := seriald.RenderUnifiedGlobalLogCompose(data)
+			if err != nil {
+				fmt.Fprintf(ch, "\r\nfollow error: %v\r\n", err)
+				return 1
+			}
+			if _, err := ch.Write(rendered); err != nil {
+				return 1
+			}
+		}
+	}
+}
+
+func watchDetach(input io.Reader, detach byte) <-chan error {
+	inputErr := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, err := input.Read(buf)
+			if n > 0 && bytes.IndexByte(buf[:n], detach) >= 0 {
+				inputErr <- nil
+				return
+			}
+			if err != nil {
+				inputErr <- err
+				return
+			}
+		}
+	}()
+	return inputErr
 }
 
 func sendExitStatus(ch ssh.Channel, status int) {

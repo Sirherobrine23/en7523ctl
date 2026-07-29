@@ -35,6 +35,28 @@ func formatLogFile(pattern string, now time.Time, port config.SerialPort, device
 	return replacer.Replace(pattern)
 }
 
+// formatDaemonLogFile expands the time placeholders supported by daemon-level
+// log files, such as daemon.unified_global_log_file.
+func formatDaemonLogFile(pattern string, now time.Time) string {
+	if pattern == "" {
+		pattern = "serial_global.log"
+	}
+
+	now = now.Local()
+	replacer := strings.NewReplacer(
+		"{yyyy}", now.Format("2006"),
+		"{yy}", now.Format("06"),
+		"{MM}", now.Format("01"),
+		"{dd}", now.Format("02"),
+		"{hh}", now.Format("15"),
+		"{mm}", now.Format("04"),
+		"{ss}", now.Format("05"),
+		"{unix}", strconv.FormatInt(now.Unix(), 10),
+	)
+
+	return replacer.Replace(pattern)
+}
+
 func sanitizeDeviceToken(device string) string {
 	device = strings.TrimSpace(device)
 	if device == "" {
@@ -68,8 +90,8 @@ func sanitizeLogToken(value string) string {
 }
 
 // globalLogPath returns the already materialized global path or calculates the
-// candidate path for a new lazy log. Unlike per-boot logs, it is never renamed
-// when U-Boot identifies the board and it is never rotated by reboot markers.
+// candidate path for a new lazy log. Unlike per-boot logs, it is never rotated
+// by reboot markers and is never renamed from UART content.
 func (p *ManagedPort) globalLogPath(now time.Time, physicalDevice string) string {
 	p.mu.RLock()
 	current := p.globalLog
