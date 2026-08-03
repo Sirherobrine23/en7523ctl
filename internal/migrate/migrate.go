@@ -293,7 +293,7 @@ func (m *Manager) Export(ctx context.Context, kernel, output string) error {
 		if branch == m.Cfg.BranchPrefix+"_all" {
 			revRange = m.Cfg.BranchPrefix + ".." + branch
 		}
-		if err := m.Runner.Git(ctx, kernel, "format-patch", "-s", "-o", tmp, revRange); err != nil {
+		if err := m.Runner.Git(ctx, kernel, "format-patch", "--no-numbered", "-s", "-o", tmp, revRange); err != nil {
 			return err
 		}
 		patches, err := sortedPatches(tmp)
@@ -700,7 +700,7 @@ func (m *Manager) migrateFromKernelBranches(ctx context.Context, backport string
 			continue
 		}
 		patch := filepath.Join(patcher, strings.ReplaceAll(branch, "/", "_")+".am")
-		if err := m.Runner.GitToFile(ctx, m.MainKernelPath(), patch, "format-patch", "--stdout", m.Cfg.BranchPrefix+"..."+branch); err != nil {
+		if err := m.Runner.GitToFile(ctx, m.MainKernelPath(), patch, "format-patch", "--no-numbered", "--stdout", m.Cfg.BranchPrefix+"..."+branch); err != nil {
 			return err
 		}
 		info, err := os.Stat(patch)
