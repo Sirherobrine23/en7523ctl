@@ -23,6 +23,7 @@ var (
 		[]byte("Secure key does not exist"),
 		[]byte("EN7523DRAMC"),
 		[]byte("BGA IC"),
+		[]byte("QFP IC"),
 	}
 )
 
