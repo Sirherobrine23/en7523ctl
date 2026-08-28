@@ -18,6 +18,7 @@ var shellCommands = []string{
 	"global-log",
 	"all-log",
 	"unified-global-log",
+	"tftp",
 	"attach",
 	"console",
 	"xmodem-send",
@@ -35,6 +36,8 @@ var consoleCommands = []string{
 	"xmodem-send",
 	"ymodem-send",
 }
+
+var tftpCommands = []string{"status", "ls", "find", "help"}
 
 var followOptions = []string{"-f", "--follow"}
 var consoleOptions = []string{"-t", "--takeover"}
@@ -178,6 +181,16 @@ func (s *Server) completeShellLine(line string) completionResult {
 	}
 
 	switch cmd {
+	case "tftp":
+		if ctx.index == 1 {
+			return completeContextToken(ctx, tftpCommands, true)
+		}
+		if ctx.index == 2 && len(ctx.tokens) >= 2 {
+			switch strings.ToLower(ctx.tokens[1].Value) {
+			case "ls", "list", "files":
+				return completePathToken(ctx, pathDirectoriesOnly)
+			}
+		}
 	case "log", "global-log", "all-log":
 		if ctx.index >= 2 && (ctx.current.Value == "" || strings.HasPrefix(ctx.current.Value, "-")) {
 			return completeContextToken(ctx, followOptions, true)

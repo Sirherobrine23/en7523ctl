@@ -18,6 +18,11 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/log/en7523ctl
+# Required only when the TFTP server is enabled: binding UDP/69 needs the
+# capability, and receiving uploads needs the served tree to be writable.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+ReadWritePaths=/srv/tftp
 
 [Install]
 WantedBy=multi-user.target

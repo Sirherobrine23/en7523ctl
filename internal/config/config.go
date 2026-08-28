@@ -12,6 +12,7 @@ import (
 type Config struct {
 	Migration MigrationConfig `json:"migration"`
 	Daemon    DaemonConfig    `json:"daemon"`
+	TFTP      TFTPConfig      `json:"tftp"`
 }
 
 type MigrationConfig struct {
@@ -40,6 +41,55 @@ type DaemonConfig struct {
 	RingBytes            int          `json:"ring_bytes"`
 	ReconnectDelay       Duration     `json:"reconnect_delay"`
 	Ports                []SerialPort `json:"ports"`
+}
+
+// TFTPConfig describes the built-in TFTP server used to send images to a
+// bootloader and to receive dumps written back by the device.
+type TFTPConfig struct {
+	Enabled         *bool    `json:"enabled"`
+	Engine          string   `json:"engine"`
+	Listen          string   `json:"listen"`
+	Root            string   `json:"root"`
+	UploadDir       string   `json:"upload_dir"`
+	SearchDirs      []string `json:"search_dirs"`
+	RecursiveLookup *bool    `json:"recursive_lookup"`
+	MaxLookupDepth  int      `json:"max_lookup_depth"`
+	Writable        bool     `json:"writable"`
+	AllowOverwrite  bool     `json:"allow_overwrite"`
+	CreateDirs      bool     `json:"create_dirs"`
+	MaxFileSize     int64    `json:"max_file_size"`
+	BlockSize       int      `json:"block_size"`
+	Timeout         Duration `json:"timeout"`
+	Retries         int      `json:"retries"`
+	SinglePort      bool     `json:"single_port"`
+	Anticipate      int      `json:"anticipate"`
+}
+
+// Engine names accepted by tftp.engine.
+const (
+	TFTPEngineBuiltin = "builtin"
+	TFTPEnginePin     = "pin"
+)
+
+// EnabledOrDefault reports whether `serve` starts the TFTP server. It runs
+// together with the serial daemon unless the configuration turns it off with
+// "enabled": false.
+func (t TFTPConfig) EnabledOrDefault() bool {
+	return t.Enabled == nil || *t.Enabled
+}
+
+// ExplicitlyEnabled reports whether the configuration asks for the TFTP server
+// on purpose. A failure to start is fatal in that case, while an implicit
+// start only logs a warning and lets the serial daemon run.
+func (t TFTPConfig) ExplicitlyEnabled() bool {
+	return t.Enabled != nil && *t.Enabled
+}
+
+// RecursiveEnabled reports whether a requested file may be searched in
+// subdirectories. Lookup is recursive unless the configuration disables it
+// explicitly with "recursive_lookup": false.
+func (t TFTPConfig) RecursiveEnabled() bool {
+	return t.RecursiveLookup == nil || *t.RecursiveLookup
 }
 
 type SerialPort struct {
@@ -105,6 +155,19 @@ func Default() Config {
 			RingBytes:            1 << 20,
 			ReconnectDelay:       Duration{3 * time.Second},
 		},
+		TFTP: TFTPConfig{
+			Engine:         TFTPEngineBuiltin,
+			Listen:         "0.0.0.0:69",
+			Root:           "/srv/tftp",
+			UploadDir:      "uploads",
+			MaxLookupDepth: 8,
+			Writable:       false,
+			AllowOverwrite: false,
+			CreateDirs:     false,
+			BlockSize:      1428,
+			Timeout:        Duration{2 * time.Second},
+			Retries:        5,
+		},
 	}
 }
 
@@ -163,6 +226,57 @@ func (c *Config) Normalize() {
 		if userDir, err := os.UserHomeDir(); err == nil {
 			c.Daemon.AuthorizedKeys = strings.Replace(c.Daemon.AuthorizedKeys, "~", userDir, 1)
 		}
+	}
+	if c.TFTP.Listen == "" {
+		c.TFTP.Listen = "0.0.0.0:69"
+	}
+	if c.TFTP.Root == "" {
+		c.TFTP.Root = "/srv/tftp"
+	}
+	if strings.HasPrefix(c.TFTP.Root, "~") {
+		if userDir, err := os.UserHomeDir(); err == nil {
+			c.TFTP.Root = strings.Replace(c.TFTP.Root, "~", userDir, 1)
+		}
+	}
+	if c.TFTP.Engine == "" {
+		c.TFTP.Engine = TFTPEngineBuiltin
+	}
+	c.TFTP.Engine = strings.ToLower(c.TFTP.Engine)
+	if strings.HasPrefix(c.TFTP.UploadDir, "~") {
+		if userDir, err := os.UserHomeDir(); err == nil {
+			c.TFTP.UploadDir = strings.Replace(c.TFTP.UploadDir, "~", userDir, 1)
+		}
+	}
+	for i, dir := range c.TFTP.SearchDirs {
+		if strings.HasPrefix(dir, "~") {
+			if userDir, err := os.UserHomeDir(); err == nil {
+				c.TFTP.SearchDirs[i] = strings.Replace(dir, "~", userDir, 1)
+			}
+		}
+	}
+	if c.TFTP.MaxLookupDepth <= 0 {
+		c.TFTP.MaxLookupDepth = 8
+	}
+	if c.TFTP.Anticipate < 0 {
+		c.TFTP.Anticipate = 0
+	}
+	if c.TFTP.BlockSize <= 0 {
+		c.TFTP.BlockSize = 1428
+	}
+	if c.TFTP.BlockSize < 8 {
+		c.TFTP.BlockSize = 8
+	}
+	if c.TFTP.BlockSize > 65464 {
+		c.TFTP.BlockSize = 65464
+	}
+	if c.TFTP.Timeout.Duration <= 0 {
+		c.TFTP.Timeout.Duration = 2 * time.Second
+	}
+	if c.TFTP.Retries <= 0 {
+		c.TFTP.Retries = 5
+	}
+	if c.TFTP.MaxFileSize < 0 {
+		c.TFTP.MaxFileSize = 0
 	}
 	for i := range c.Daemon.Ports {
 		p := &c.Daemon.Ports[i]

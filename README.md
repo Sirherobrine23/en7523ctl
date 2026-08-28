@@ -35,6 +35,15 @@ The serial daemon does not require Git. Git is only required by the migration co
 - Supports interactive PTY sessions, CR/LF handling, echo, Backspace, Ctrl-C, Ctrl-D, and Ctrl-U.
 - Allows multiple read-only observers while limiting each UART to one writable SSH console.
 
+### TFTP server
+
+- Sends images to a bootloader and receives dumps written back by the device.
+- Finds a requested file anywhere below the served directories, so `tftpboot openwrt.bin` works without the client knowing the layout.
+- Stores uploads in a separate directory that is also part of the lookup path.
+- Stages uploads in a temporary file and installs them with an atomic rename.
+- Negotiates `blksize`, `timeout`, and `tsize`, and refuses filenames that leave the served directories.
+- Runs either the built-in engine or `github.com/pin/tftp/v3`.
+
 ## Requirements
 
 - Go 1.23 or newer.
@@ -81,6 +90,7 @@ export-new          export backport kernel branches to OpenWrt patches
 sync-kernels        synchronize local EN7523 branches from origin
 serve               run the serial collector and SSH server
 serial              run direct serial file transfers
+tftp                run only the TFTP server
 keygen [path]       generate an Ed25519 SSH host key
 help                show command help
 ```
@@ -95,6 +105,9 @@ en7523ctl sync-kernels
 en7523ctl serve
 en7523ctl serial xmodem-send en7523 firmware.bin --1k
 en7523ctl serial ymodem-send en7523 firmware.bin
+en7523ctl serve
+en7523ctl serve --no-tftp
+en7523ctl tftp --root /srv/tftp --upload-dir /srv/tftp/uploads --writable
 ```
 
 ## Configuration
@@ -196,6 +209,134 @@ The daemon-level `unified_global_log_file` field configures the NDJSON global lo
 | `log_file`        | Template for the current per-boot log.                         |
 | `global_log_file` | Append-only file containing every received UART byte.          |
 | `read_timeout`    | Serial read timeout, for example `500ms`.                      |
+
+### TFTP configuration
+
+The TFTP server starts together with the serial daemon: `serve` runs it unless
+`enabled` is `false` or `--no-tftp` is given. When it was not requested
+explicitly and it cannot start, for example because UDP/69 needs privileges the
+daemon does not have, the reason is logged and the serial collector keeps
+running. Set `"enabled": true` or use `serve --tftp` to make that failure stop
+the daemon instead. The standalone `tftp` command always runs it.
+
+| Field              | Description                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------- |
+| `enabled`          | Omit it to start with the daemon. `false` keeps it off, `true` makes a startup failure fatal. |
+| `engine`           | `builtin` (default) or `pin` for `github.com/pin/tftp/v3`.                                   |
+| `listen`           | UDP listen address. Port 69 requires extra privileges, see below.                           |
+| `root`             | Directory served to clients and base for relative paths in this section.                    |
+| `upload_dir`       | Directory that receives write requests. Relative paths resolve inside `root`.               |
+| `search_dirs`      | Extra directories to look files up in, for example an OpenWrt `bin/targets` tree.           |
+| `recursive_lookup` | Search subdirectories when the exact path is missing. Enabled unless set to `false`.         |
+| `max_lookup_depth` | How deep a recursive lookup descends. Defaults to `8`.                                      |
+| `writable`         | Accept write requests. Disabled by default.                                                 |
+| `allow_overwrite`  | Let an upload replace an existing file.                                                     |
+| `create_dirs`      | Create the served directories and any missing upload subdirectory.                          |
+| `max_file_size`    | Reject uploads larger than this many bytes. `0` disables the limit.                         |
+| `block_size`       | Largest `blksize` accepted during option negotiation. Defaults to `1428`.                   |
+| `timeout`          | Retransmission timeout, for example `2s`.                                                   |
+| `retries`          | Retransmissions before a transfer is aborted.                                               |
+| `single_port`      | Serve every transfer from the listening port. `pin` engine only.                            |
+| `anticipate`       | Packets sent before waiting for an ACK. `pin` engine only, experimental.                    |
+
+## TFTP server
+
+It starts with the daemon:
+
+```sh
+en7523ctl --config /etc/en7523ctl/config.json serve
+```
+
+Use `serve --tftp` to require it, so the daemon refuses to start when the TFTP
+server cannot listen, and `serve --no-tftp` to leave it out entirely.
+
+Or on its own, which needs no configuration file:
+
+```sh
+en7523ctl tftp --root /srv/tftp --upload-dir /srv/tftp/uploads --writable --create-dirs
+```
+
+### File lookup
+
+A read request is resolved in this order:
+
+1. The exact relative path in `root`, then in `upload_dir`, then in each entry of `search_dirs`.
+2. When `recursive_lookup` is enabled, the same directories are walked and every
+   file whose trailing path elements match the request is a candidate.
+
+The shallowest candidate wins, ties are broken alphabetically, and a request that
+matched more than one file is logged. A request may therefore name only the file:
+
+```text
+root/builds/2026-08/openwrt-airoha-en7523.bin
+```
+
+is served for `tftpboot openwrt-airoha-en7523.bin` and also for
+`tftpboot 2026-08/openwrt-airoha-en7523.bin`.
+
+Symbolic links that leave a served directory are refused, and a filename
+containing a `..` element is rejected instead of being collapsed, so a client
+never receives a different file than the one it asked for. Use
+`tftp find <file>` on the SSH console to see what a request would return.
+
+### Uploads
+
+Write requests always land in `upload_dir`, never in `root` or in a
+`search_dirs` entry, even when the client sends a path. This keeps device dumps
+apart from the images being served while still making them readable:
+
+```sh
+# on the device
+tftpput 0x80000000 0x2000000 192.168.1.10 nand-dump.bin
+```
+
+The file is written to `<upload_dir>/nand-dump.bin` through a temporary file in
+the same directory and installed with an atomic rename, so an interrupted
+upload never leaves a truncated image behind. Because `upload_dir` is part of
+the lookup path, the same device can read the dump back with
+`tftpboot nand-dump.bin`.
+
+An existing file is only replaced when `allow_overwrite` is true, and
+`max_file_size` rejects an upload both from the announced `tsize` and while the
+data arrives.
+
+### Engines
+
+| | `builtin` | `pin` |
+| --- | --- | --- |
+| Dependencies | none | `github.com/pin/tftp/v3` |
+| Options | `blksize`, `timeout`, `tsize` | `blksize`, `tsize` |
+| Block size | as configured | clamped to the interface MTU |
+| Single-port mode | no | `single_port` |
+| Send-ahead window | no | `anticipate` |
+
+Both engines share the file lookup, the upload directory, the size limit, and
+the transfer reporting on the SSH console. `builtin` is the default and is the
+better fit for a bootloader that negotiates the `timeout` option. Choose `pin`
+when a strict firewall requires every packet to come from the listening port
+(`single_port`), or to try the `anticipate` window on a slow link. Both settings
+are experimental in that library: `anticipate` sends packets ahead of the
+acknowledgement, which is not part of the protocol, so test it against the
+actual client before relying on it.
+
+### Binding to port 69
+
+Port 69 is privileged. Either grant the capability to the binary:
+
+```sh
+sudo setcap 'cap_net_bind_service=+ep' /usr/local/bin/en7523ctl
+```
+
+or keep the daemon on a high port and redirect:
+
+```sh
+en7523ctl tftp --listen 0.0.0.0:6969
+sudo nft add rule inet nat prerouting udp dport 69 redirect to :6969
+```
+
+A systemd *user* service cannot bind below port 1024 at all, so use the high
+port there. The system unit in `systemd/` requests
+`AmbientCapabilities=CAP_NET_BIND_SERVICE` instead.
 
 ## Log file templates
 
@@ -336,6 +477,7 @@ log <name> [-f] [tail-bytes]
 global-log <name> [-f] [tail-bytes]
 all-log <name> [-f] [tail-bytes]
 unified-global-log [-f] [tail-bytes]
+tftp [status|ls [dir]|find <file>]
 attach <name>
 console <name> [--takeover]
 xmodem-send <name> <file> [1k]
@@ -352,6 +494,7 @@ Command behavior:
 - `log` reads the current per-boot log. Supplying a byte count returns only the end of the file. Add `-f` or `--follow` to keep streaming new UART data.
 - `global-log` and `all-log` read the continuous append-only raw UART history for one port. Add `-f` or `--follow` to keep streaming new UART data.
 - `unified-global-log` reads the daemon-wide UART history rendered like Docker Compose logs. Add `-f` or `--follow` to keep streaming new lines.
+- `tftp` reports the listen address, the served directories, counters, and the transfers in progress. `tftp ls` lists the files in every served directory and `tftp find <file>` shows which file a read request would return.
 - `attach` follows new UART output without allowing writes. Press Ctrl-C to detach.
 - `console` provides bidirectional UART access. Press `Ctrl-]` to open a command prompt without losing the UART session. Press `Ctrl-A Ctrl-S` to prefill `xmodem-send` directly, then select the host file with `Tab`.
 - From the console command prompt, use `xmodem-send <file> [1k]` or `ymodem-send <file> [remote-name]`; commands and host paths support the same repeated-`Tab` completion cycle. The UART view resumes after the progress bar completes. Use `close` or `.` to detach, and `resume` to return without transferring.

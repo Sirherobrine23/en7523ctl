@@ -11,6 +11,8 @@ ExecStart=%h/.local/bin/en7523ctl --config %h/.config/en7523ctl/config.json serv
 Restart=on-failure
 RestartSec=3s
 UMask=0027
+# A user service cannot bind below port 1024: keep tftp.listen on a high port
+# such as 0.0.0.0:6969 and redirect UDP/69 to it with the firewall if needed.
 
 [Install]
 WantedBy=default.target

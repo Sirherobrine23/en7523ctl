@@ -21,12 +21,14 @@ import (
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/progressbar"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/tftpd"
 )
 
 type Server struct {
-	cfg config.DaemonConfig
-	hub *seriald.Hub
-	ssh *ssh.ServerConfig
+	cfg  config.DaemonConfig
+	hub  *seriald.Hub
+	ssh  *ssh.ServerConfig
+	tftp *tftpd.Server
 }
 
 func New(cfg config.DaemonConfig, hub *seriald.Hub) (*Server, error) {
@@ -216,7 +218,7 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 	}
 	switch args[0] {
 	case "help", "?":
-		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [-f] [bytes]             read current per-boot log\r\n  global-log <name> [-f] [bytes]      read append-only raw log for one UART\r\n  unified-global-log [-f] [bytes]     read daemon-wide NDJSON UART log\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name> [--takeover]         read/write console; Ctrl-] commands, Ctrl-A Ctrl-S XMODEM\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM and progress\r\n  xmodem-receive <name> <file>        receive file with XMODEM and progress\r\n  ymodem-send <name> <file> [name]    send file with YMODEM and progress\r\n  ymodem-receive <name> <dir>         receive file with YMODEM and progress\r\n  exit                                close shell\r\n")
+		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [-f] [bytes]             read current per-boot log\r\n  global-log <name> [-f] [bytes]      read append-only raw log for one UART\r\n  unified-global-log [-f] [bytes]     read daemon-wide NDJSON UART log\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name> [--takeover]         read/write console; Ctrl-] commands, Ctrl-A Ctrl-S XMODEM\r\n  tftp [status|ls [dir]|find <file>]  show TFTP state, served files, or a lookup\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM and progress\r\n  xmodem-receive <name> <file>        receive file with XMODEM and progress\r\n  ymodem-send <name> <file> [name]    send file with YMODEM and progress\r\n  ymodem-receive <name> <dir>         receive file with YMODEM and progress\r\n  exit                                close shell\r\n")
 		return 0
 	case "list", "status":
 		if path := s.hub.UnifiedGlobalLogFile(); path != "" {
@@ -403,6 +405,8 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 			io.WriteString(ch, "previous writable console closed; ownership transferred to this session\r\n")
 		}
 		return followConsole(ch, input, p, lease)
+	case "tftp":
+		return s.executeTFTP(ch, args)
 	case "xmodem-send":
 		if len(args) < 3 || len(args) > 4 {
 			io.WriteString(ch, "usage: xmodem-send <name> <file> [1k]\r\n")

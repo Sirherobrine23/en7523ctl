@@ -17,3 +17,26 @@ func TestNormalizeUsesSubfolderLogDefaults(t *testing.T) {
 		t.Fatalf("global_log_file = %q, want %q", got, want)
 	}
 }
+
+func TestTFTPDefaultsStartWithTheDaemon(t *testing.T) {
+	cfg := Default()
+	cfg.Normalize()
+	if !cfg.TFTP.EnabledOrDefault() {
+		t.Fatal("the TFTP server should start with the daemon by default")
+	}
+	if cfg.TFTP.ExplicitlyEnabled() {
+		t.Fatal("an implicit start must not be reported as explicit")
+	}
+
+	disabled := false
+	cfg.TFTP.Enabled = &disabled
+	if cfg.TFTP.EnabledOrDefault() {
+		t.Fatal(`"enabled": false must keep the TFTP server off`)
+	}
+
+	enabled := true
+	cfg.TFTP.Enabled = &enabled
+	if !cfg.TFTP.ExplicitlyEnabled() {
+		t.Fatal(`"enabled": true must be reported as explicit`)
+	}
+}

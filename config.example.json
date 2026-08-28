@@ -38,5 +38,24 @@
         "read_timeout": "500ms"
       }
     ]
+  },
+  "tftp": {
+    "enabled": true,
+    "engine": "builtin",
+    "listen": "0.0.0.0:69",
+    "root": "/srv/tftp",
+    "upload_dir": "uploads",
+    "search_dirs": [],
+    "recursive_lookup": true,
+    "max_lookup_depth": 8,
+    "writable": true,
+    "allow_overwrite": false,
+    "create_dirs": true,
+    "max_file_size": 268435456,
+    "block_size": 1428,
+    "timeout": "2s",
+    "retries": 5,
+    "single_port": false,
+    "anticipate": 0
   }
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/migrate"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/sshserver"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/tftpd"
 )
 
 var app = &cli.Command{
@@ -46,7 +48,14 @@ var app = &cli.Command{
 		configPath := c.String("config")
 		cfg, err := config.Load(configPath)
 		if err != nil {
-			return ctx, err
+			// Commands such as `tftp` are useful during a recovery session
+			// without any configuration file. An explicitly requested file is
+			// still required to exist.
+			if !errors.Is(err, os.ErrNotExist) || configPath != "./config.json" {
+				return ctx, err
+			}
+			cfg = config.Default()
+			err = nil
 		}
 		cfg.Normalize()
 
@@ -123,16 +132,25 @@ var app = &cli.Command{
 					Name:  "show-uart-logs",
 					Usage: "Show uart log with daemon log",
 				},
+				&cli.BoolFlag{
+					Name:  "tftp",
+					Usage: "start the TFTP server even when tftp.enabled is false, and fail when it cannot start",
+				},
+				&cli.BoolFlag{
+					Name:  "no-tftp",
+					Usage: "run only the serial collector and SSH server",
+				},
 			},
 			Action: func(ctx context.Context, c *cli.Command) error {
 				cfg, ok := ctx.Value(cmd.ConfigCtx).(config.Config)
 				if !ok {
 					return fmt.Errorf("config not loaded")
 				}
-				return serve(ctx, cfg, c.Bool("show-uart-logs"))
+				return serve(ctx, cfg, c.Bool("show-uart-logs"), c.Bool("tftp"), c.Bool("no-tftp"))
 			},
 		},
 		serialCommand(),
+		tftpCommand(),
 		{
 			Name:  "keygen",
 			Usage: "generate an Ed25519 SSH host key",
@@ -173,7 +191,7 @@ func main() {
 	}
 }
 
-func serve(ctx context.Context, cfg config.Config, showUartLog bool) error {
+func serve(ctx context.Context, cfg config.Config, showUartLog, forceTFTP, disableTFTP bool) error {
 	if len(cfg.Daemon.Ports) == 0 {
 		return errors.New("daemon.ports is empty")
 	}
@@ -186,7 +204,54 @@ func serve(ctx context.Context, cfg config.Config, showUartLog bool) error {
 	if err != nil {
 		return err
 	}
+
+	// The TFTP server runs alongside the serial daemon by default. It is only
+	// skipped when the configuration or the command line asks for it.
+	if tftpRunsWithDaemon(cfg.TFTP, forceTFTP, disableTFTP) {
+		if err := startTFTP(ctx, cfg.TFTP, server, forceTFTP); err != nil {
+			return err
+		}
+	}
+
 	return server.Serve(ctx)
+}
+
+// startTFTP binds and runs the TFTP server. When the configuration or the
+// --tftp flag asks for it explicitly, a failure stops the daemon; otherwise the
+// serial daemon keeps running and the reason is logged, so a host without the
+// privileges for UDP/69 or without the served directory still collects UART
+// logs.
+func startTFTP(ctx context.Context, cfg config.TFTPConfig, server *sshserver.Server, forced bool) error {
+	required := forced || cfg.ExplicitlyEnabled()
+
+	tftpServer, err := tftpd.New(cfg)
+	if err == nil {
+		// The socket is bound before the SSH server starts, so a port that is
+		// unavailable is reported now instead of failing silently later.
+		err = tftpServer.Listen()
+	}
+	if err != nil {
+		if required {
+			return fmt.Errorf("tftp: %w", err)
+		}
+		hint := ""
+		switch {
+		case errors.Is(err, os.ErrPermission):
+			hint = "; binding a port below 1024 requires CAP_NET_BIND_SERVICE, or use a high port in tftp.listen"
+		case errors.Is(err, os.ErrNotExist):
+			hint = "; point tftp.root at an existing directory or set tftp.create_dirs"
+		}
+		log.Printf("tftp server not started: %v%s", err, hint)
+		return nil
+	}
+
+	server.AttachTFTP(tftpServer)
+	go func() {
+		if err := tftpServer.Serve(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("tftp server stopped: %v", err)
+		}
+	}()
+	return nil
 }
 
 func keygen(path string) error {

@@ -3,4 +3,4 @@ config.json
 data/
 
 # bin
-en7523ctl
+/en7523ctl
