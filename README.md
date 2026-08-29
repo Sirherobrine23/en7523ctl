@@ -99,6 +99,7 @@ Examples:
 
 ```sh
 en7523ctl migrate
+en7523ctl migrate --from-openwrt
 en7523ctl export
 en7523ctl export-new
 en7523ctl sync-kernels
@@ -186,7 +187,7 @@ cd "$HOME"
 | `openwrt`         | OpenWrt source tree directory.                                                        |
 | `patcher_dir`     | Temporary mailbox directory used during migration.                                    |
 | `branch_prefix`   | Base branch prefix, normally `airoha_en7523`.                                         |
-| `patcher_source`  | `0` imports commits from kernel branches; `1` rebuilds branches from OpenWrt patches. |
+| `patcher_source`  | `0` imports commits from kernel branches; `1` rebuilds branches from OpenWrt patches. `migrate --from-openwrt` overrides this to `1` for that invocation. |
 | `ignore_generic`  | Skip generic and target OpenWrt patch application.                                    |
 | `push`            | Force-push migrated branches and tags, synchronize, then export patches.              |
 | `rewrite_history` | Run the legacy `git filter-branch` step. Keep disabled unless explicitly required.    |

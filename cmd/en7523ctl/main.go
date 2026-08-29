@@ -70,10 +70,20 @@ var app = &cli.Command{
 			Name:    "migrate",
 			Aliases: []string{"main"},
 			Usage:   "migrate kernel/OpenWrt patch branches",
+			Flags: []cli.Flag{
+				&cli.BoolFlag{
+					Name:    "from-openwrt",
+					Aliases: []string{"openwrt-patches"},
+					Usage:   "import EN7523 topic branches from OpenWrt patches instead of main Linux kernel branches",
+				},
+			},
 			Action: func(ctx context.Context, c *cli.Command) error {
 				mgr, ok := ctx.Value(cmd.Migration).(*migrate.Manager)
 				if !ok || mgr == nil {
 					return fmt.Errorf("config not loaded")
+				}
+				if c.Bool("from-openwrt") {
+					mgr.Cfg.PatcherSource = 1
 				}
 				return mgr.Run(ctx)
 			},
