@@ -202,11 +202,14 @@ func (m *Manager) manualPatchShell(ctx context.Context, repo, patch string, caus
 	if shell == "" {
 		shell = "/bin/bash"
 	}
-	fmt.Fprintf(os.Stderr, "Patch failed: %v\nOpening %s with FILE_PATCH=%s\n", cause, shell, patch)
+	fmt.Fprintf(os.Stderr, "Patch failed: %v\n", cause)
+	fmt.Fprintf(os.Stderr, "Opening %s with FILE_PATCH=%s\n", shell, patch)
+	fmt.Fprintln(os.Stderr, "Resolve and commit the patch, then exit the shell with status 0 to continue.")
+	fmt.Fprintln(os.Stderr, "Exit with a non-zero status to abort the migration.")
 	cmd := exec.CommandContext(ctx, shell)
 	cmd.Dir = repo
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "FILE_PATCH="+patch)
+	cmd.Env = append(os.Environ(), "FILE_PATCH="+patch, "PATCH_REPO="+repo)
 	return cmd.Run()
 }
 
@@ -676,7 +679,12 @@ func (m *Manager) applyPatchDir(ctx context.Context, repo, dir string, skipGener
 			continue
 		}
 		if err := m.ApplyKernelPatch(ctx, repo, patch); err != nil {
-			return err
+			if !m.Cfg.ManualShell {
+				return err
+			}
+			if shellErr := m.manualPatchShell(ctx, repo, patch, err); shellErr != nil {
+				return fmt.Errorf("manual resolution for patch %s failed: %w", patch, shellErr)
+			}
 		}
 	}
 	return nil

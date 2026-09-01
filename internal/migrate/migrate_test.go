@@ -333,6 +333,60 @@ func TestApplyKernelPatchUsesGitAM(t *testing.T) {
 	}
 }
 
+func TestApplyPatchDirOpensManualShellOnFailure(t *testing.T) {
+	ctx := context.Background()
+	repo := t.TempDir()
+	patchDir := t.TempDir()
+	runGitTest(t, repo, "init", "-q")
+	runGitTest(t, repo, "config", "user.name", "Test")
+	runGitTest(t, repo, "config", "user.email", "test@example.com")
+
+	if err := os.WriteFile(filepath.Join(repo, "value"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repo, "add", "value")
+	runGitTest(t, repo, "commit", "-q", "-m", "base")
+
+	patch := filepath.Join(patchDir, "001-broken.patch")
+	data := []byte("diff --git a/value b/value\n" +
+		"index 1111111..2222222 100644\n" +
+		"--- a/value\n" +
+		"+++ b/value\n" +
+		"@@ -1 +1 @@\n" +
+		"-not-the-current-value\n" +
+		"+two\n")
+	if err := os.WriteFile(patch, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	marker := filepath.Join(t.TempDir(), "shell-opened")
+	shell := filepath.Join(t.TempDir(), "manual-shell")
+	script := `#!/bin/sh
+[ "$FILE_PATCH" = "$EXPECTED_PATCH" ] || exit 31
+[ "$PATCH_REPO" = "$EXPECTED_REPO" ] || exit 32
+printf opened > "$MARKER"
+exit 0
+`
+	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	t.Setenv("EXPECTED_PATCH", patch)
+	t.Setenv("EXPECTED_REPO", repo)
+	t.Setenv("MARKER", marker)
+
+	m := New(config.MigrationConfig{ManualShell: true})
+	m.Runner.Stdout = io.Discard
+	m.Runner.Stderr = io.Discard
+	m.Runner.Env = gitTestConfigEnv()
+	if err := m.applyPatchDir(ctx, repo, patchDir, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("manual shell was not opened: %v", err)
+	}
+}
+
 func runGitTest(t *testing.T, repo string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
