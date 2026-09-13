@@ -20,25 +20,42 @@ import (
 )
 
 type PortStatus struct {
-	Name          string
-	Device        string
-	LogFile       string
-	GlobalLogFile string
-	Connected     bool
-	ReadOnly      bool
-	ConsoleActive bool
-	Baud          int
-	LastError     string
-	LastChange    time.Time
-	BytesRead     uint64
+	Name           string
+	Device         string
+	LogFile        string
+	GlobalLogFile  string
+	Connected      bool
+	ReadOnly       bool
+	ConsoleActive  bool // Deprecated compatibility alias for TransferActive.
+	TransferActive bool
+	Baud           int
+	LastError      string
+	LastChange     time.Time
+	BytesRead      uint64
 }
 
 var (
-	ErrConsoleBusy      = errors.New("serial port already has an active writable console or transfer")
-	ErrConsoleTakenOver = errors.New("serial console was transferred to another session")
+	// ErrTransferBusy is returned when an interactive writer attempts to use a
+	// UART while XMODEM/YMODEM owns the port. Interactive console sessions are
+	// otherwise intentionally shared.
+	ErrTransferBusy = errors.New("serial port is locked by an active XMODEM/YMODEM transfer")
+
+	// Deprecated compatibility errors. Console sessions are no longer exclusive.
+	ErrConsoleBusy      = ErrTransferBusy
+	ErrConsoleTakenOver = errors.New("serial console takeover is no longer used")
 )
 
 type ConsoleLease struct {
+	port   *ManagedPort
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	once   sync.Once
+}
+
+// TransferLease exclusively owns the UART for the duration of a modem
+// transfer. Normal interactive writes remain shared whenever no transfer is
+// active.
+type TransferLease struct {
 	port   *ManagedPort
 	id     uint64
 	ctx    context.Context
@@ -58,13 +75,33 @@ func (l *ConsoleLease) Release() {
 		return
 	}
 	l.once.Do(func() {
+		l.cancel(context.Canceled)
+	})
+}
+
+func (l *TransferLease) Context() context.Context {
+	if l == nil || l.ctx == nil {
+		return context.Background()
+	}
+	return l.ctx
+}
+
+func (l *TransferLease) Release() {
+	if l == nil || l.port == nil {
+		return
+	}
+	l.once.Do(func() {
 		p := l.port
+		// Serialize the state transition with actual UART writes so a normal
+		// writer cannot slip into the final transfer frame.
+		p.writeMu.Lock()
 		p.mu.Lock()
-		if p.consoleLeaseID == l.id {
-			p.consoleLeaseID = 0
-			p.consoleCancel = nil
+		if p.transferLeaseID == l.id {
+			p.transferLeaseID = 0
+			p.transferCancel = nil
 		}
 		p.mu.Unlock()
+		p.writeMu.Unlock()
 		l.cancel(context.Canceled)
 	})
 }
@@ -78,20 +115,20 @@ type ManagedPort struct {
 	showUartLog   bool
 	uartPrintChan chan []byte
 
-	mu             sync.RWMutex
-	writeMu        sync.Mutex
-	consoleLeaseID uint64
-	consoleSeq     uint64
-	consoleCancel  context.CancelCauseFunc
-	port           serial.Port
-	device         string
-	connected      bool
-	lastError      string
-	lastChange     time.Time
-	bytesRead      uint64
-	currentLog     string
-	globalLog      string
-	subs           map[chan []byte]struct{}
+	mu              sync.RWMutex
+	writeMu         sync.Mutex
+	transferLeaseID uint64
+	transferSeq     uint64
+	transferCancel  context.CancelCauseFunc
+	port            serial.Port
+	device          string
+	connected       bool
+	lastError       string
+	lastChange      time.Time
+	bytesRead       uint64
+	currentLog      string
+	globalLog       string
+	subs            map[chan []byte]struct{}
 }
 
 type Hub struct {
@@ -205,62 +242,165 @@ func (p *ManagedPort) Status() PortStatus {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return PortStatus{
-		Name:          p.cfg.Name,
-		Device:        p.device,
-		LogFile:       p.currentLog,
-		GlobalLogFile: p.globalLog,
-		Connected:     p.connected,
-		ReadOnly:      p.cfg.ReadOnly,
-		ConsoleActive: p.consoleLeaseID != 0,
-		Baud:          p.cfg.Baud,
-		LastError:     p.lastError,
-		LastChange:    p.lastChange,
-		BytesRead:     p.bytesRead,
+		Name:           p.cfg.Name,
+		Device:         p.device,
+		LogFile:        p.currentLog,
+		GlobalLogFile:  p.globalLog,
+		Connected:      p.connected,
+		ReadOnly:       p.cfg.ReadOnly,
+		ConsoleActive:  p.transferLeaseID != 0,
+		TransferActive: p.transferLeaseID != 0,
+		Baud:           p.cfg.Baud,
+		LastError:      p.lastError,
+		LastChange:     p.lastChange,
+		BytesRead:      p.bytesRead,
 	}
 }
 
 func (p *ManagedPort) Snapshot() []byte  { return p.ring.Bytes() }
 func (p *ManagedPort) Tail(n int) []byte { return p.ring.Tail(n) }
+func (p *ManagedPort) Cursor() uint64    { return p.ring.Cursor() }
 func (p *ManagedPort) ReadOnly() bool    { return p.cfg.ReadOnly }
 
+// ReadSince returns UART bytes beginning at an absolute monotonic cursor.
+// Consumers can persist the returned next cursor and pass it into a later call
+// to receive only new bytes.
+func (p *ManagedPort) ReadSince(cursor uint64, max int) (data []byte, next uint64, truncated bool) {
+	return p.ring.ReadSince(cursor, max)
+}
+
+// WaitReadSince waits for at least one byte after cursor, until timeout or
+// context cancellation. It still returns immediately if data is already in the
+// ring.
+func (p *ManagedPort) WaitReadSince(ctx context.Context, cursor uint64, max int, timeout time.Duration) (data []byte, next uint64, truncated bool, err error) {
+	updates, unsubscribe := p.Subscribe()
+	defer unsubscribe()
+
+	if data, next, truncated = p.ReadSince(cursor, max); len(data) > 0 || truncated || timeout <= 0 {
+		return data, next, truncated, nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, cursor, false, context.Cause(ctx)
+		case <-timer.C:
+			data, next, truncated = p.ReadSince(cursor, max)
+			return data, next, truncated, nil
+		case _, ok := <-updates:
+			if !ok {
+				return nil, cursor, false, io.EOF
+			}
+			if data, next, truncated = p.ReadSince(cursor, max); len(data) > 0 || truncated {
+				return data, next, truncated, nil
+			}
+		}
+	}
+}
+
+// AcquireConsole creates a per-session lifetime context. Console sessions are
+// deliberately non-exclusive: many WebSocket/SSH/MCP clients may write to the
+// same UART. The takeover argument is retained for source compatibility and is
+// intentionally ignored.
 func (p *ManagedPort) AcquireConsole(parent context.Context, takeover bool) (*ConsoleLease, error) {
+	if p.ReadOnly() {
+		return nil, errors.New("serial port is configured read-only")
+	}
+	_ = takeover
+	ctx, cancel := context.WithCancelCause(parent)
+	return &ConsoleLease{port: p, ctx: ctx, cancel: cancel}, nil
+}
+
+// AcquireTransfer exclusively locks a UART for XMODEM/YMODEM. The transition
+// is serialized with p.Write so once this function returns no interactive
+// bytes can be inserted between protocol frames.
+func (p *ManagedPort) AcquireTransfer(parent context.Context) (*TransferLease, error) {
 	if p.ReadOnly() {
 		return nil, errors.New("serial port is configured read-only")
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 
+	p.writeMu.Lock()
 	p.mu.Lock()
-	if p.consoleLeaseID != 0 && !takeover {
+	if p.transferLeaseID != 0 {
 		p.mu.Unlock()
-		cancel(ErrConsoleBusy)
-		return nil, ErrConsoleBusy
+		p.writeMu.Unlock()
+		cancel(ErrTransferBusy)
+		return nil, ErrTransferBusy
 	}
-	previousCancel := p.consoleCancel
-	p.consoleSeq++
-	leaseID := p.consoleSeq
-	p.consoleLeaseID = leaseID
-	p.consoleCancel = cancel
+	p.transferSeq++
+	id := p.transferSeq
+	p.transferLeaseID = id
+	p.transferCancel = cancel
 	p.mu.Unlock()
+	p.writeMu.Unlock()
 
-	if previousCancel != nil {
-		previousCancel(ErrConsoleTakenOver)
-	}
-	return &ConsoleLease{port: p, id: leaseID, ctx: ctx, cancel: cancel}, nil
+	return &TransferLease{port: p, id: id, ctx: ctx, cancel: cancel}, nil
 }
 
-func (p *ManagedPort) ConsoleActive() bool {
+func (p *ManagedPort) TransferActive() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.consoleLeaseID != 0
+	return p.transferLeaseID != 0
 }
 
+// ConsoleActive is retained for callers compiled against the old API. It now
+// reports the only exclusive state that remains: an active modem transfer.
+func (p *ManagedPort) ConsoleActive() bool { return p.TransferActive() }
+
 func (l *ConsoleLease) active() bool {
+	return l != nil && l.port != nil && l.Context().Err() == nil
+}
+
+// Write sends bytes from a shared interactive console. It fails only while a
+// modem transfer owns the UART (or for the usual read-only/disconnected cases).
+func (l *ConsoleLease) Write(data []byte) (int, error) {
+	if l == nil || l.port == nil {
+		return 0, errors.New("invalid serial console lease")
+	}
+	if !l.active() {
+		if cause := context.Cause(l.Context()); cause != nil {
+			return 0, cause
+		}
+		return 0, errors.New("serial console session is no longer active")
+	}
+	return l.port.Write(data)
+}
+
+func (l *TransferLease) active() bool {
 	if l == nil || l.port == nil || l.Context().Err() != nil {
 		return false
 	}
 	l.port.mu.RLock()
 	defer l.port.mu.RUnlock()
-	return l.port.consoleLeaseID == l.id
+	return l.port.transferLeaseID == l.id
+}
+
+// Write sends bytes as the exclusive modem-transfer owner.
+func (l *TransferLease) Write(data []byte) (int, error) {
+	if l == nil || l.port == nil {
+		return 0, errors.New("invalid serial transfer lease")
+	}
+	p := l.port
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	if !l.active() {
+		if cause := context.Cause(l.Context()); cause != nil {
+			return 0, cause
+		}
+		return 0, errors.New("serial transfer lease is no longer active")
+	}
+	p.mu.RLock()
+	port, connected, ro := p.port, p.connected, p.cfg.ReadOnly
+	p.mu.RUnlock()
+	if ro {
+		return 0, errors.New("serial port is read-only")
+	}
+	if !connected || port == nil {
+		return 0, errors.New("serial port is disconnected")
+	}
+	return port.Write(data)
 }
 
 // CopyLog copies the current per-boot UART log to dst. When tailBytes is
@@ -381,10 +521,13 @@ func (p *ManagedPort) Write(data []byte) (int, error) {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 	p.mu.RLock()
-	port, connected, ro := p.port, p.connected, p.cfg.ReadOnly
+	port, connected, ro, transferActive := p.port, p.connected, p.cfg.ReadOnly, p.transferLeaseID != 0
 	p.mu.RUnlock()
 	if ro {
 		return 0, errors.New("serial port is read-only")
+	}
+	if transferActive {
+		return 0, ErrTransferBusy
 	}
 	if !connected || port == nil {
 		return 0, errors.New("serial port is disconnected")

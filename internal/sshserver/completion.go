@@ -40,7 +40,6 @@ var consoleCommands = []string{
 var tftpCommands = []string{"status", "ls", "find", "help"}
 
 var followOptions = []string{"-f", "--follow"}
-var consoleOptions = []string{"-t", "--takeover"}
 
 type commandToken struct {
 	Value string
@@ -200,9 +199,6 @@ func (s *Server) completeShellLine(line string) completionResult {
 			return completeContextToken(ctx, followOptions, true)
 		}
 	case "console", "monitor":
-		if ctx.index == 2 {
-			return completeContextToken(ctx, consoleOptions, true)
-		}
 	case "xmodem-send":
 		if ctx.index == 2 {
 			return completePathToken(ctx, pathRegularFiles)

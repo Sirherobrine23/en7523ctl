@@ -5,7 +5,7 @@
 The project has two independent areas:
 
 - **Kernel/OpenWrt migration tools**: rebuild, synchronize, and export EN7523 branches as numbered OpenWrt patches.
-- **Serial daemon**: reconnect to USB serial adapters, keep persistent UART logs, split logs immediately at EN7523 boot boundaries, and expose logs or writable consoles over SSH.
+- **Serial daemon/client**: reconnect to USB serial adapters, keep persistent UART logs, split logs immediately at EN7523 boot boundaries, expose shared consoles over SSH/Web/MCP, and let any local `en7523ctl` process act as a Docker-like client of the daemon.
 
 The serial daemon does not require Git. Git is only required by the migration commands.
 
@@ -33,7 +33,18 @@ The serial daemon does not require Git. Git is only required by the migration co
 - Delays creation of a new log until at least 10 bytes are received or a newline is observed.
 - Provides public-key-only SSH authentication.
 - Supports interactive PTY sessions, CR/LF handling, echo, Backspace, Ctrl-C, Ctrl-D, and Ctrl-U.
-- Allows multiple read-only observers while limiting each UART to one writable SSH console.
+- Allows multiple simultaneous writable CLI/SSH/Web/MCP console sessions; writes are serialized at the UART boundary.
+- Provides Docker-like client commands over the daemon HTTP/WebSocket API, so relative firmware paths are resolved in the client's current working directory instead of the daemon's working directory.
+
+### Web terminal and MCP server
+
+- Serves a self-contained browser UART terminal from the same serial hub used by SSH.
+- Uses `github.com/coder/websocket` for the interactive browser terminal. Binary WebSocket frames carry raw UART bytes in both directions.
+- Browser, SSH, HTTP, and MCP interactive writes are shared. The only exclusive UART write lock is held while XMODEM/YMODEM is actively transferring a file.
+- Sends XMODEM (128-byte or 1K) and YMODEM files from the browser and receives XMODEM/YMODEM files back to the browser.
+- Exposes an MCP Streamable HTTP endpoint for agents. The MCP tools support port discovery, cursor-based incremental reads, shared writes, write-and-read exchanges, and prompt/substring waiting.
+- Uses monotonic UART byte cursors so agents can resume reads without replaying previous output and detect when old data fell out of the ring buffer.
+- Refuses unauthenticated non-loopback HTTP listeners; configure `web.token` before binding the web/MCP server outside localhost.
 
 ### TFTP server
 
@@ -89,7 +100,13 @@ export              export main kernel branches to OpenWrt patches
 export-new          export backport kernel branches to OpenWrt patches
 sync-kernels        synchronize local EN7523 branches from origin
 serve               run the serial collector and SSH server
-serial              run direct serial file transfers
+ports | ps          list UARTs from the running daemon
+console             attach this terminal to a daemon-managed UART
+xmodem-send         send a local file through the daemon with XMODEM
+xmodem-receive      receive XMODEM into the client's current directory
+ymodem-send         send a local file through the daemon with YMODEM
+ymodem-receive      receive YMODEM into the client's current directory
+serial              run direct serial file transfers (bypass the daemon)
 tftp                run only the TFTP server
 keygen [path]       generate an Ed25519 SSH host key
 help                show command help
@@ -108,8 +125,48 @@ en7523ctl serial xmodem-send en7523 firmware.bin --1k
 en7523ctl serial ymodem-send en7523 firmware.bin
 en7523ctl serve
 en7523ctl serve --no-tftp
+en7523ctl serve --web --mcp
 en7523ctl tftp --root /srv/tftp --upload-dir /srv/tftp/uploads --writable
 ```
+
+### Docker-like daemon client
+
+When `serve` is running with the Web API enabled, the same `en7523ctl` binary can be used as a thin client from any working directory. The daemon keeps ownership of the serial device; the client only sends UART bytes or uploads/downloads transfer data over HTTP/WebSocket.
+
+The default client endpoint is `http://127.0.0.1:8080`. Override it with `--host/-H` or `EN7523CTL_HOST`; use `--token` or `EN7523CTL_TOKEN` when `web.token` is configured.
+
+```sh
+# shell A: long-running daemon
+en7523ctl --config ~/.config/en7523ctl/config.json serve
+
+# shell B: work directly from the directory containing the image
+cd /mnt/Data/airoha_en7523/openwrt/bin/targets/airoha/en7523
+en7523ctl ports
+en7523ctl console en7523
+en7523ctl xmodem-send en7523 ./openwrt-airoha-en7523-tplink_xx230v-v1-recovery.fip --1k
+en7523ctl ymodem-send en7523 ./bootext.ram
+```
+
+The path after the port name is opened by the **client process**, before the bytes are uploaded to the daemon. Therefore `./bootext.ram`, `../image.bin`, shell-expanded globs, and other relative paths are relative to the client shell's PWD. The daemon never needs the source file to exist in its own filesystem.
+
+Receive commands behave the same way in the opposite direction:
+
+```sh
+# defaults to ./xmodem-receive.bin
+en7523ctl xmodem-receive en7523
+
+# explicit local path
+en7523ctl xmodem-receive en7523 ./flash-dump.bin
+
+# YMODEM preserves the transmitted filename and defaults to the current dir
+en7523ctl ymodem-receive en7523
+
+en7523ctl -H http://serial-host:8080 --token "$EN7523CTL_TOKEN" ports
+```
+
+`en7523ctl console <port>` uses the same raw WebSocket byte transport as the browser terminal. UART RX is broadcast to all attached clients and normal writes are shared. `Ctrl-]` detaches only the local CLI client. XMODEM/YMODEM remains the only operation that takes the exclusive transfer lock.
+
+The existing `en7523ctl serial ...` commands are intentionally retained as **direct** mode for recovery/debugging when no daemon is running; they open the configured TTY themselves.
 
 ## Configuration
 
@@ -165,6 +222,19 @@ Create `~/.config/en7523ctl/config.json`:
         "read_timeout": "500ms"
       }
     ]
+  },
+  "web": {
+    "enabled": true,
+    "listen": "127.0.0.1:8080",
+    "token": "",
+    "max_upload_bytes": 268435456,
+    "session_timeout": "30m",
+    "mcp": {
+      "enabled": true,
+      "path": "/mcp",
+      "max_read_bytes": 65536,
+      "max_wait": "30s"
+    }
   }
 }
 ```
@@ -210,6 +280,54 @@ The daemon-level `unified_global_log_file` field configures the NDJSON global lo
 | `log_file`        | Template for the current per-boot log.                         |
 | `global_log_file` | Append-only file containing every received UART byte.          |
 | `read_timeout`    | Serial read timeout, for example `500ms`.                      |
+
+### Web and MCP configuration
+
+The browser terminal and MCP endpoint share one HTTP listener. They are disabled by the built-in defaults so upgrading an existing installation does not unexpectedly open another TCP port; set `web.enabled`, `web.mcp.enabled`, or use `serve --web --mcp` to enable them. The supplied example/user configuration enables both on localhost.
+
+| Field | Description |
+| --- | --- |
+| `web.enabled` | Serve the browser UART terminal and `/api/...` endpoints. |
+| `web.listen` | HTTP listen address. Defaults to `127.0.0.1:8080`. |
+| `web.token` | Shared Bearer token for web APIs and MCP. Required when the listener is not loopback. |
+| `web.max_upload_bytes` | Maximum browser X/YMODEM send file size. |
+| `web.session_timeout` | Retained for configuration compatibility; shared WebSocket terminals do not hold an idle write lease. |
+| `web.mcp.enabled` | Serve MCP on the same HTTP listener. |
+| `web.mcp.path` | MCP Streamable HTTP path, normally `/mcp`. |
+| `web.mcp.max_read_bytes` | Maximum bytes returned by one MCP serial read/expect operation. |
+| `web.mcp.max_wait` | Maximum long-poll/expect timeout accepted from an MCP client. |
+
+Open `http://127.0.0.1:8080/` for the browser terminal. If `web.token` is set, enter the same token in the page; the terminal reconnects its WebSocket with that token. MCP clients use `http://127.0.0.1:8080/mcp`; when a token is configured, send it as `Authorization: Bearer <token>`.
+
+For agents that launch a local MCP process instead of connecting to Streamable HTTP directly, use the stdio bridge:
+
+```sh
+en7523ctl mcp --local
+```
+
+The local process does not open the UART itself. It proxies MCP JSON-RPC over stdio to the already-running daemon, so serial ownership, shared writes, ring-buffer cursors, and the X/YMODEM transfer lock remain centralized. The daemon endpoint is selected with the same `-H` / `EN7523CTL_HOST` and `--token` / `EN7523CTL_TOKEN` options used by the other client commands. `--path` or `EN7523CTL_MCP_PATH` overrides the configured MCP path.
+
+A typical agent configuration is:
+
+```json
+{
+  "command": "en7523ctl",
+  "args": ["mcp", "--local"]
+}
+```
+
+`stdout` is reserved for newline-delimited JSON-RPC messages; bridge diagnostics go to `stderr`. The daemon must have its MCP HTTP endpoint enabled (`web.mcp.enabled` or `serve --mcp`).
+
+The MCP server exposes these tools:
+
+- `serial_list_ports` — connection state, device, baud rate, byte counters, and X/YMODEM transfer-lock state.
+- `serial_read` — read retained/new bytes using a monotonic cursor; supports UTF-8, Base64, or hex.
+- `serial_read_exact` — accumulate exactly N bytes, or return a partial result on timeout.
+- `serial_write` — one shared UART write, with selectable `none`/`CR`/`LF`/`CRLF` line endings; it fails only while a modem transfer owns the UART.
+- `serial_write_and_read` — take a cursor, write, then collect the response until timeout/substring/byte limit.
+- `serial_expect` — wait for a substring from a cursor without writing.
+
+For agent loops, keep the returned `next_cursor` and pass it back as `cursor` on the next call. `truncated: true` means the requested cursor was older than the in-memory ring and the result starts at the oldest retained byte.
 
 ### TFTP configuration
 
@@ -480,7 +598,7 @@ all-log <name> [-f] [tail-bytes]
 unified-global-log [-f] [tail-bytes]
 tftp [status|ls [dir]|find <file>]
 attach <name>
-console <name> [--takeover]
+console <name>
 xmodem-send <name> <file> [1k]
 xmodem-receive <name> <file>
 ymodem-send <name> <file> [remote-name]
@@ -490,7 +608,7 @@ exit
 
 Command behavior:
 
-- `list` and `status` show connection state, writable-console ownership, TTY path, byte count, current per-boot log, global log, unified global log, and last error.
+- `list` and `status` show connection state, modem-transfer lock state, TTY path, byte count, current per-boot log, global log, unified global log, and last error.
 - `tail` reads the in-memory ring buffer.
 - `log` reads the current per-boot log. Supplying a byte count returns only the end of the file. Add `-f` or `--follow` to keep streaming new UART data.
 - `global-log` and `all-log` read the continuous append-only raw UART history for one port. Add `-f` or `--follow` to keep streaming new UART data.
@@ -512,7 +630,7 @@ ymodem-send <file> [remote-name]
 
 - `console` is rejected for ports configured with `read_only: true`.
 - File transfer and `console` are rejected for ports configured with `read_only: true`.
-- Only one writable console or file transfer may be active for a given UART, while multiple read-only observers are allowed. If a console is already active, `console <name> --takeover` closes the previous writable session and transfers ownership to the new one.
+- Any number of console/WebSocket/MCP sessions may write to a UART. XMODEM/YMODEM acquires the only exclusive write lock; normal writes receive a transfer-busy error until that transfer finishes or is canceled.
 
 Commands can also be executed without an interactive shell:
 

@@ -218,7 +218,7 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 	}
 	switch args[0] {
 	case "help", "?":
-		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [-f] [bytes]             read current per-boot log\r\n  global-log <name> [-f] [bytes]      read append-only raw log for one UART\r\n  unified-global-log [-f] [bytes]     read daemon-wide NDJSON UART log\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name> [--takeover]         read/write console; Ctrl-] commands, Ctrl-A Ctrl-S XMODEM\r\n  tftp [status|ls [dir]|find <file>]  show TFTP state, served files, or a lookup\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM and progress\r\n  xmodem-receive <name> <file>        receive file with XMODEM and progress\r\n  ymodem-send <name> <file> [name]    send file with YMODEM and progress\r\n  ymodem-receive <name> <dir>         receive file with YMODEM and progress\r\n  exit                                close shell\r\n")
+		io.WriteString(ch, "Commands:\r\n  list|status                         list serial ports\r\n  tail <name> [bytes]                 show in-memory buffered log\r\n  log <name> [-f] [bytes]             read current per-boot log\r\n  global-log <name> [-f] [bytes]      read append-only raw log for one UART\r\n  unified-global-log [-f] [bytes]     read daemon-wide NDJSON UART log\r\n  attach <name>                       follow log; Ctrl-C detaches\r\n  console <name>                      shared read/write console; Ctrl-] commands, Ctrl-A Ctrl-S XMODEM\r\n  tftp [status|ls [dir]|find <file>]  show TFTP state, served files, or a lookup\r\n  xmodem-send <name> <file> [1k]      send file with XMODEM and progress\r\n  xmodem-receive <name> <file>        receive file with XMODEM and progress\r\n  ymodem-send <name> <file> [name]    send file with YMODEM and progress\r\n  ymodem-receive <name> <dir>         receive file with YMODEM and progress\r\n  exit                                close shell\r\n")
 		return 0
 	case "list", "status":
 		if path := s.hub.UnifiedGlobalLogFile(); path != "" {
@@ -235,11 +235,11 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 			if st.ReadOnly {
 				mode = "ro"
 			}
-			console := "idle"
-			if st.ConsoleActive {
-				console = "active"
+			transfer := "idle"
+			if st.TransferActive {
+				transfer = "active"
 			}
-			fmt.Fprintf(ch, "%-16s %-12s %-3s console=%-6s baud=%-7d device=%s bytes=%d", st.Name, state, mode, console, st.Baud, st.Device, st.BytesRead)
+			fmt.Fprintf(ch, "%-16s %-12s %-3s transfer=%-6s baud=%-7d device=%s bytes=%d", st.Name, state, mode, transfer, st.Baud, st.Device, st.BytesRead)
 			if st.LogFile != "" {
 				fmt.Fprintf(ch, " log=%q", st.LogFile)
 			}
@@ -373,37 +373,26 @@ func (s *Server) execute(ctx context.Context, ch ssh.Channel, input io.Reader, a
 		return follow(ctx, ch, input, p, false)
 	case "console", "monitor":
 		if len(args) < 2 || len(args) > 3 {
-			io.WriteString(ch, "usage: console <name> [--takeover|-t]\r\n")
+			io.WriteString(ch, "usage: console <name>\r\n")
 			return 2
 		}
-		takeover := false
-		if len(args) == 3 {
-			switch args[2] {
-			case "--takeover", "-t":
-				takeover = true
-			default:
-				io.WriteString(ch, "usage: console <name> [--takeover|-t]\r\n")
-				return 2
-			}
+		// Accept the old takeover flag for command-line compatibility, but it
+		// has no effect now that interactive console ownership is shared.
+		if len(args) == 3 && args[2] != "--takeover" && args[2] != "-t" {
+			io.WriteString(ch, "usage: console <name>\r\n")
+			return 2
 		}
 		p, ok := s.hub.Port(args[1])
 		if !ok {
 			io.WriteString(ch, "unknown serial port\r\n")
 			return 1
 		}
-		lease, err := p.AcquireConsole(ctx, takeover)
+		lease, err := p.AcquireConsole(ctx, false)
 		if err != nil {
-			if errors.Is(err, seriald.ErrConsoleBusy) {
-				fmt.Fprintf(ch, "serial port already has an active writable console; use `console %s --takeover` to close it and transfer ownership\r\n", args[1])
-			} else {
-				fmt.Fprintf(ch, "cannot open serial console: %v\r\n", err)
-			}
+			fmt.Fprintf(ch, "cannot open serial console: %v\r\n", err)
 			return 1
 		}
 		defer lease.Release()
-		if takeover {
-			io.WriteString(ch, "previous writable console closed; ownership transferred to this session\r\n")
-		}
 		return followConsole(ch, input, p, lease)
 	case "tftp":
 		return s.executeTFTP(ch, args)
@@ -818,10 +807,6 @@ func followConsole(ch ssh.Channel, input io.Reader, p *seriald.ManagedPort, leas
 	for {
 		select {
 		case <-lease.Context().Done():
-			if errors.Is(context.Cause(lease.Context()), seriald.ErrConsoleTakenOver) {
-				_, _ = io.WriteString(ch, "\r\n[console] connection closed: ownership transferred to another session\r\n")
-				_ = ch.Close()
-			}
 			return 0
 		case event := <-pump.events:
 			if event.err != nil {
@@ -955,9 +940,6 @@ func followConsole(ch ssh.Channel, input io.Reader, p *seriald.ManagedPort, leas
 					unsubscribe()
 					transferErr := runConsoleSend(ch, pump, lease, command, data)
 					updates, unsubscribe = p.Subscribe()
-					if errors.Is(context.Cause(lease.Context()), seriald.ErrConsoleTakenOver) {
-						continue
-					}
 					if transferErr != nil && !errors.Is(transferErr, errConsoleTransferCanceled) {
 						fmt.Fprintf(ch, "[console] transfer failed: %v\r\n", transferErr)
 					}

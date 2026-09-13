@@ -57,5 +57,18 @@
     "retries": 5,
     "single_port": false,
     "anticipate": 0
+  },
+  "web": {
+    "enabled": true,
+    "listen": "127.0.0.1:8080",
+    "token": "",
+    "max_upload_bytes": 268435456,
+    "session_timeout": "30m",
+    "mcp": {
+      "enabled": true,
+      "path": "/mcp",
+      "max_read_bytes": 65536,
+      "max_wait": "30s"
+    }
   }
 }

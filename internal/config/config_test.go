@@ -40,3 +40,17 @@ func TestTFTPDefaultsStartWithTheDaemon(t *testing.T) {
 		t.Fatal(`"enabled": true must be reported as explicit`)
 	}
 }
+
+func TestWebDefaults(t *testing.T) {
+	cfg := Config{}
+	cfg.Normalize()
+	if got, want := cfg.Web.Listen, "127.0.0.1:8080"; got != want {
+		t.Fatalf("web.listen=%q want=%q", got, want)
+	}
+	if got, want := cfg.Web.MCP.Path, "/mcp"; got != want {
+		t.Fatalf("web.mcp.path=%q want=%q", got, want)
+	}
+	if cfg.Web.Enabled || cfg.Web.MCP.Enabled {
+		t.Fatal("web and MCP should remain opt-in in Default/Normalize")
+	}
+}

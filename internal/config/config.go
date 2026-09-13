@@ -13,6 +13,7 @@ type Config struct {
 	Migration MigrationConfig `json:"migration"`
 	Daemon    DaemonConfig    `json:"daemon"`
 	TFTP      TFTPConfig      `json:"tftp"`
+	Web       WebConfig       `json:"web"`
 }
 
 type MigrationConfig struct {
@@ -41,6 +42,26 @@ type DaemonConfig struct {
 	RingBytes            int          `json:"ring_bytes"`
 	ReconnectDelay       Duration     `json:"reconnect_delay"`
 	Ports                []SerialPort `json:"ports"`
+}
+
+// WebConfig exposes the serial hub through a browser UI and, optionally, an
+// MCP Streamable HTTP endpoint. Both share the same listener and bearer token.
+type WebConfig struct {
+	Enabled        bool   `json:"enabled"`
+	Listen         string `json:"listen"`
+	Token          string `json:"token"`
+	MaxUploadBytes int64  `json:"max_upload_bytes"`
+	// SessionTimeout is retained for configuration compatibility. Shared WebSocket
+	// consoles do not hold an idle writable lease, so it currently has no effect.
+	SessionTimeout Duration  `json:"session_timeout"`
+	MCP            MCPConfig `json:"mcp"`
+}
+
+type MCPConfig struct {
+	Enabled      bool     `json:"enabled"`
+	Path         string   `json:"path"`
+	MaxReadBytes int      `json:"max_read_bytes"`
+	MaxWait      Duration `json:"max_wait"`
 }
 
 // TFTPConfig describes the built-in TFTP server used to send images to a
@@ -155,6 +176,16 @@ func Default() Config {
 			RingBytes:            1 << 20,
 			ReconnectDelay:       Duration{3 * time.Second},
 		},
+		Web: WebConfig{
+			Listen:         "127.0.0.1:8080",
+			MaxUploadBytes: 256 << 20,
+			SessionTimeout: Duration{30 * time.Minute},
+			MCP: MCPConfig{
+				Path:         "/mcp",
+				MaxReadBytes: 64 << 10,
+				MaxWait:      Duration{30 * time.Second},
+			},
+		},
 		TFTP: TFTPConfig{
 			Engine:         TFTPEngineBuiltin,
 			Listen:         "0.0.0.0:69",
@@ -226,6 +257,27 @@ func (c *Config) Normalize() {
 		if userDir, err := os.UserHomeDir(); err == nil {
 			c.Daemon.AuthorizedKeys = strings.Replace(c.Daemon.AuthorizedKeys, "~", userDir, 1)
 		}
+	}
+	if c.Web.Listen == "" {
+		c.Web.Listen = "127.0.0.1:8080"
+	}
+	if c.Web.MaxUploadBytes <= 0 {
+		c.Web.MaxUploadBytes = 256 << 20
+	}
+	if c.Web.SessionTimeout.Duration <= 0 {
+		c.Web.SessionTimeout.Duration = 30 * time.Minute
+	}
+	if c.Web.MCP.Path == "" {
+		c.Web.MCP.Path = "/mcp"
+	}
+	if !strings.HasPrefix(c.Web.MCP.Path, "/") {
+		c.Web.MCP.Path = "/" + c.Web.MCP.Path
+	}
+	if c.Web.MCP.MaxReadBytes <= 0 {
+		c.Web.MCP.MaxReadBytes = 64 << 10
+	}
+	if c.Web.MCP.MaxWait.Duration <= 0 {
+		c.Web.MCP.MaxWait.Duration = 30 * time.Second
 	}
 	if c.TFTP.Listen == "" {
 		c.TFTP.Listen = "0.0.0.0:69"

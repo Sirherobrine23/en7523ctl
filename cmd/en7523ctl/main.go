@@ -24,6 +24,7 @@ import (
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/sshserver"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/tftpd"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/webserver"
 )
 
 var app = &cli.Command{
@@ -42,6 +43,17 @@ var app = &cli.Command{
 			Aliases: []string{"c"},
 			Value:   "./config.json",
 			Sources: cli.EnvVars("EN7523CTL_CONFIG"),
+		},
+		&cli.StringFlag{
+			Name:    "host",
+			Usage:   "en7523ctl daemon HTTP address for client commands",
+			Aliases: []string{"H"},
+			Sources: cli.EnvVars("EN7523CTL_HOST"),
+		},
+		&cli.StringFlag{
+			Name:    "token",
+			Usage:   "Bearer token for the en7523ctl daemon API",
+			Sources: cli.EnvVars("EN7523CTL_TOKEN"),
 		},
 	},
 	Before: func(ctx context.Context, c *cli.Command) (context.Context, error) {
@@ -150,11 +162,25 @@ var app = &cli.Command{
 					Name:  "no-tftp",
 					Usage: "run only the serial collector and SSH server",
 				},
+				&cli.BoolFlag{
+					Name:  "web",
+					Usage: "enable the web serial terminal for this run",
+				},
+				&cli.BoolFlag{
+					Name:  "mcp",
+					Usage: "enable the MCP HTTP endpoint for this run",
+				},
 			},
 			Action: func(ctx context.Context, c *cli.Command) error {
 				cfg, ok := ctx.Value(cmd.ConfigCtx).(config.Config)
 				if !ok {
 					return fmt.Errorf("config not loaded")
+				}
+				if c.Bool("web") {
+					cfg.Web.Enabled = true
+				}
+				if c.Bool("mcp") {
+					cfg.Web.MCP.Enabled = true
 				}
 				return serve(ctx, cfg, c.Bool("show-uart-logs"), c.Bool("tftp"), c.Bool("no-tftp"))
 			},
@@ -223,7 +249,22 @@ func serve(ctx context.Context, cfg config.Config, showUartLog, forceTFTP, disab
 		}
 	}
 
-	return server.Serve(ctx)
+	if !cfg.Web.Enabled && !cfg.Web.MCP.Enabled {
+		return server.Serve(ctx)
+	}
+
+	httpServer, err := webserver.New(cfg.Web, hub)
+	if err != nil {
+		return err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errCh := make(chan error, 2)
+	go func() { errCh <- server.Serve(runCtx) }()
+	go func() { errCh <- httpServer.Serve(runCtx) }()
+	err = <-errCh
+	cancel()
+	return err
 }
 
 // startTFTP binds and runs the TFTP server. When the configuration or the

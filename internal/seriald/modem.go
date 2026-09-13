@@ -15,6 +15,7 @@ type TransferProgress func(transferred, total int64)
 
 type managedPortReadWriter struct {
 	ctx         context.Context
+	lease       *TransferLease
 	port        *ManagedPort
 	updates     <-chan []byte
 	unsubscribe func()
@@ -60,38 +61,34 @@ func (rw *managedPortReadWriter) Write(data []byte) (int, error) {
 	case <-rw.ctx.Done():
 		return 0, context.Cause(rw.ctx)
 	default:
-		return rw.port.Write(data)
+		return rw.lease.Write(data)
 	}
 }
 
-func (l *ConsoleLease) openTransfer(ctx context.Context) (*managedPortReadWriter, error) {
+func (l *TransferLease) openTransfer(ctx context.Context) (*managedPortReadWriter, error) {
 	if l == nil || l.port == nil {
-		return nil, errors.New("invalid serial console lease")
+		return nil, errors.New("invalid serial transfer lease")
 	}
 	if !l.active() {
 		if cause := context.Cause(l.Context()); cause != nil {
 			return nil, cause
 		}
-		return nil, errors.New("serial console lease is no longer active")
+		return nil, errors.New("serial transfer lease is no longer active")
 	}
 	if !l.port.Status().Connected {
 		return nil, errors.New("serial port is disconnected")
 	}
 
 	transferCtx, cancel := context.WithCancelCause(l.Context())
-	go func() {
-		select {
-		case <-ctx.Done():
-			cancel(context.Cause(ctx))
-		case <-transferCtx.Done():
-		}
-	}()
+	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	updates, unsubscribe := l.port.Subscribe()
 	return &managedPortReadWriter{
 		ctx:     transferCtx,
+		lease:   l,
 		port:    l.port,
 		updates: updates,
 		unsubscribe: func() {
+			stop()
 			cancel(context.Canceled)
 			unsubscribe()
 		},
@@ -106,7 +103,7 @@ func normalizeProgress(progress TransferProgress) TransferProgress {
 }
 
 func (p *ManagedPort) XModemSend(ctx context.Context, data []byte, oneK bool, progress TransferProgress) error {
-	lease, err := p.AcquireConsole(ctx, false)
+	lease, err := p.AcquireTransfer(ctx)
 	if err != nil {
 		return err
 	}
@@ -114,7 +111,7 @@ func (p *ManagedPort) XModemSend(ctx context.Context, data []byte, oneK bool, pr
 	return lease.XModemSend(ctx, data, oneK, progress)
 }
 
-func (l *ConsoleLease) XModemSend(ctx context.Context, data []byte, oneK bool, progress TransferProgress) error {
+func (l *TransferLease) XModemSend(ctx context.Context, data []byte, oneK bool, progress TransferProgress) error {
 	rw, err := l.openTransfer(ctx)
 	if err != nil {
 		return err
@@ -129,7 +126,7 @@ func (l *ConsoleLease) XModemSend(ctx context.Context, data []byte, oneK bool, p
 }
 
 func (p *ManagedPort) XModemReceive(ctx context.Context, progress TransferProgress) ([]byte, error) {
-	lease, err := p.AcquireConsole(ctx, false)
+	lease, err := p.AcquireTransfer(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +134,7 @@ func (p *ManagedPort) XModemReceive(ctx context.Context, progress TransferProgre
 	return lease.XModemReceive(ctx, progress)
 }
 
-func (l *ConsoleLease) XModemReceive(ctx context.Context, progress TransferProgress) ([]byte, error) {
+func (l *TransferLease) XModemReceive(ctx context.Context, progress TransferProgress) ([]byte, error) {
 	rw, err := l.openTransfer(ctx)
 	if err != nil {
 		return nil, err
@@ -154,7 +151,7 @@ func (l *ConsoleLease) XModemReceive(ctx context.Context, progress TransferProgr
 }
 
 func (p *ManagedPort) YModemSend(ctx context.Context, data []byte, filename string, progress TransferProgress) error {
-	lease, err := p.AcquireConsole(ctx, false)
+	lease, err := p.AcquireTransfer(ctx)
 	if err != nil {
 		return err
 	}
@@ -162,7 +159,7 @@ func (p *ManagedPort) YModemSend(ctx context.Context, data []byte, filename stri
 	return lease.YModemSend(ctx, data, filename, progress)
 }
 
-func (l *ConsoleLease) YModemSend(ctx context.Context, data []byte, filename string, progress TransferProgress) error {
+func (l *TransferLease) YModemSend(ctx context.Context, data []byte, filename string, progress TransferProgress) error {
 	rw, err := l.openTransfer(ctx)
 	if err != nil {
 		return err
@@ -175,7 +172,7 @@ func (l *ConsoleLease) YModemSend(ctx context.Context, data []byte, filename str
 }
 
 func (p *ManagedPort) YModemReceive(ctx context.Context, progress TransferProgress) (string, []byte, error) {
-	lease, err := p.AcquireConsole(ctx, false)
+	lease, err := p.AcquireTransfer(ctx)
 	if err != nil {
 		return "", nil, err
 	}
@@ -183,7 +180,7 @@ func (p *ManagedPort) YModemReceive(ctx context.Context, progress TransferProgre
 	return lease.YModemReceive(ctx, progress)
 }
 
-func (l *ConsoleLease) YModemReceive(ctx context.Context, progress TransferProgress) (string, []byte, error) {
+func (l *TransferLease) YModemReceive(ctx context.Context, progress TransferProgress) (string, []byte, error) {
 	rw, err := l.openTransfer(ctx)
 	if err != nil {
 		return "", nil, err
@@ -197,4 +194,61 @@ func (l *ConsoleLease) YModemReceive(ctx context.Context, progress TransferProgr
 		return "", nil, fmt.Errorf("ymodem receive: %w", err)
 	}
 	return filename, data, nil
+}
+
+// ConsoleLease modem helpers are retained for the SSH console command-mode API.
+// The console itself is shared; starting a modem operation acquires the port's
+// exclusive transfer lock for only the duration of that operation.
+func (l *ConsoleLease) XModemSend(ctx context.Context, data []byte, oneK bool, progress TransferProgress) error {
+	ctx, cancel, err := l.transferContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel(context.Canceled)
+	return l.port.XModemSend(ctx, data, oneK, progress)
+}
+
+func (l *ConsoleLease) XModemReceive(ctx context.Context, progress TransferProgress) ([]byte, error) {
+	ctx, cancel, err := l.transferContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel(context.Canceled)
+	return l.port.XModemReceive(ctx, progress)
+}
+
+func (l *ConsoleLease) YModemSend(ctx context.Context, data []byte, filename string, progress TransferProgress) error {
+	ctx, cancel, err := l.transferContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer cancel(context.Canceled)
+	return l.port.YModemSend(ctx, data, filename, progress)
+}
+
+func (l *ConsoleLease) YModemReceive(ctx context.Context, progress TransferProgress) (string, []byte, error) {
+	ctx, cancel, err := l.transferContext(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer cancel(context.Canceled)
+	return l.port.YModemReceive(ctx, progress)
+}
+
+func (l *ConsoleLease) transferContext(ctx context.Context) (context.Context, context.CancelCauseFunc, error) {
+	if l == nil || l.port == nil {
+		return nil, nil, errors.New("invalid serial console session")
+	}
+	if !l.active() {
+		if cause := context.Cause(l.Context()); cause != nil {
+			return nil, nil, cause
+		}
+		return nil, nil, errors.New("serial console session is no longer active")
+	}
+	merged, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(l.Context(), func() { cancel(context.Cause(l.Context())) })
+	return merged, func(err error) {
+		stop()
+		cancel(err)
+	}, nil
 }

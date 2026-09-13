@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestConsoleLeaseTakeover(t *testing.T) {
+func TestConsoleSessionsAreShared(t *testing.T) {
 	port := &ManagedPort{}
 	first, err := port.AcquireConsole(context.Background(), false)
 	if err != nil {
@@ -14,34 +14,40 @@ func TestConsoleLeaseTakeover(t *testing.T) {
 	}
 	defer first.Release()
 
-	if !port.ConsoleActive() {
-		t.Fatal("console should be active after the first lease")
-	}
-	if _, err := port.AcquireConsole(context.Background(), false); !errors.Is(err, ErrConsoleBusy) {
-		t.Fatalf("second lease error = %v, want ErrConsoleBusy", err)
-	}
-
-	second, err := port.AcquireConsole(context.Background(), true)
+	second, err := port.AcquireConsole(context.Background(), false)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("second shared console session: %v", err)
 	}
 	defer second.Release()
 
-	select {
-	case <-first.Context().Done():
-		if !errors.Is(context.Cause(first.Context()), ErrConsoleTakenOver) {
-			t.Fatalf("first lease cause = %v, want ErrConsoleTakenOver", context.Cause(first.Context()))
-		}
-	default:
-		t.Fatal("first lease was not canceled by takeover")
+	if port.ConsoleActive() {
+		t.Fatal("shared console sessions must not mark the UART exclusive")
+	}
+	if first.Context().Err() != nil || second.Context().Err() != nil {
+		t.Fatal("opening another console must not cancel an existing session")
+	}
+}
+
+func TestTransferLeaseIsExclusiveAndBlocksInteractiveWrite(t *testing.T) {
+	port := &ManagedPort{}
+	lease, err := port.AcquireTransfer(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+
+	if !port.TransferActive() || !port.ConsoleActive() {
+		t.Fatal("active transfer should report the UART locked")
+	}
+	if _, err := port.AcquireTransfer(context.Background()); !errors.Is(err, ErrTransferBusy) {
+		t.Fatalf("second transfer error = %v, want ErrTransferBusy", err)
+	}
+	if _, err := port.Write([]byte("x")); !errors.Is(err, ErrTransferBusy) {
+		t.Fatalf("interactive write error = %v, want ErrTransferBusy", err)
 	}
 
-	first.Release()
-	if !port.ConsoleActive() {
-		t.Fatal("releasing the replaced lease cleared the new lease")
-	}
-	second.Release()
-	if port.ConsoleActive() {
-		t.Fatal("console should be idle after releasing the active lease")
+	lease.Release()
+	if port.TransferActive() {
+		t.Fatal("transfer lock remained active after release")
 	}
 }
