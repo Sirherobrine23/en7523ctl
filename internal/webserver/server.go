@@ -23,16 +23,19 @@ import (
 
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/tftpd"
 )
 
 //go:embed web/index.html
 var indexHTML []byte
 
 type Server struct {
-	cfg config.WebConfig
-	hub *seriald.Hub
+	cfg  config.WebConfig
+	hub  *seriald.Hub
+	tftp *tftpd.Server
 
 	rootCtx context.Context
+	watches *watchManager
 }
 
 type apiError struct {
@@ -75,7 +78,7 @@ func New(cfg config.WebConfig, hub *seriald.Hub) (*Server, error) {
 	if cfg.Token == "" && !loopbackListen(cfg.Listen) {
 		return nil, fmt.Errorf("web.listen %q is not loopback; configure web.token before exposing UART write access", cfg.Listen)
 	}
-	return &Server{cfg: cfg, hub: hub}, nil
+	return &Server{cfg: cfg, hub: hub, watches: newWatchManager()}, nil
 }
 
 func loopbackListen(addr string) bool {
@@ -89,6 +92,9 @@ func loopbackListen(addr string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
+
+// AttachTFTP exposes the daemon TFTP server to MCP read-only inspection tools.
+func (s *Server) AttachTFTP(server *tftpd.Server) { s.tftp = server }
 
 func (s *Server) Serve(ctx context.Context) error {
 	s.rootCtx = ctx
@@ -104,6 +110,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	if s.cfg.MCP.Enabled {
 		mux.HandleFunc("POST "+s.cfg.MCP.Path, s.auth(s.handleMCP))
+		mux.HandleFunc("GET /api/mcp/events", s.auth(s.handleMCPEvents))
 	}
 
 	ln, err := net.Listen("tcp", s.cfg.Listen)
@@ -292,10 +299,7 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid wait_ms"})
 			return
 		}
-		wait = time.Duration(ms) * time.Millisecond
-		if wait > s.cfg.MCP.MaxWait.Duration {
-			wait = s.cfg.MCP.MaxWait.Duration
-		}
+		wait = min(time.Duration(ms) * time.Millisecond, s.cfg.MCP.MaxWait.Duration)
 	}
 	data, next, truncated, err := p.WaitReadSince(r.Context(), cursor, max, wait)
 	if err != nil && !errors.Is(err, context.Canceled) {

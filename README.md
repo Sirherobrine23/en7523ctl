@@ -318,16 +318,34 @@ A typical agent configuration is:
 
 `stdout` is reserved for newline-delimited JSON-RPC messages; bridge diagnostics go to `stderr`. The daemon must have its MCP HTTP endpoint enabled (`web.mcp.enabled` or `serve --mcp`).
 
-The MCP server exposes these tools:
+The MCP server exposes most of the daemon-side bench controls:
 
-- `serial_list_ports` — connection state, device, baud rate, byte counters, and X/YMODEM transfer-lock state.
-- `serial_read` — read retained/new bytes using a monotonic cursor; supports UTF-8, Base64, or hex.
-- `serial_read_exact` — accumulate exactly N bytes, or return a partial result on timeout.
-- `serial_write` — one shared UART write, with selectable `none`/`CR`/`LF`/`CRLF` line endings; it fails only while a modem transfer owns the UART.
-- `serial_write_and_read` — take a cursor, write, then collect the response until timeout/substring/byte limit.
-- `serial_expect` — wait for a substring from a cursor without writing.
+- UART discovery/state: `serial_list_ports`, `serial_port_status`, and `serial_tail`.
+- Cursor-based I/O: `serial_read`, `serial_read_exact`, `serial_write`, `serial_write_and_read`, and `serial_expect`.
+- Persistent matching: `serial_watch_add`, `serial_watch_list`, `serial_watch_remove`, and `serial_watch_poll`. A watch can match `contains`, `exact_line`, or `regex`, can be one-shot or persistent, and can optionally request a notification.
+- X/YMODEM inline transfers: `serial_xmodem_send`, `serial_xmodem_receive`, `serial_ymodem_send`, and `serial_ymodem_receive`. Inline payloads are Base64 and intentionally limited to 4 MiB; X/YMODEM remains the only operation that takes the exclusive UART transfer lock.
+- Local-file X/YMODEM transfers: `serial_xmodem_send_file`, `serial_xmodem_receive_file`, `serial_ymodem_send_file`, and `serial_ymodem_receive_file`. These are implemented by `en7523ctl mcp --local`, so `./firmware.bin` is resolved relative to the MCP process working directory rather than the daemon working directory.
+- Persistent logs: `serial_log_tail`, `serial_global_log_tail`, and `serial_unified_log_tail`.
+- TFTP inspection: `tftp_status`, `tftp_list`, and `tftp_find`.
 
 For agent loops, keep the returned `next_cursor` and pass it back as `cursor` on the next call. `truncated: true` means the requested cursor was older than the in-memory ring and the result starts at the oldest retained byte.
+
+For asynchronous prompt detection, create a watch such as:
+
+```json
+{
+  "name": "serial_watch_add",
+  "arguments": {
+    "port": "en7523",
+    "pattern": "U-Boot>",
+    "match_type": "contains",
+    "once": true,
+    "notify": true
+  }
+}
+```
+
+When `mcp --local` owns that watch, a match is emitted on stdio as the custom JSON-RPC notification `notifications/en7523ctl/serial_match`; the notification parameters include the watch/event IDs, matching UART data, cursor, and timestamp. Direct stateless HTTP MCP clients can use `serial_watch_poll` as the reliable fallback because the basic POST endpoint itself is not a persistent server-push channel. `serial_expect` remains the simpler synchronous choice when the agent can block one tool call until a prompt appears.
 
 ### TFTP configuration
 

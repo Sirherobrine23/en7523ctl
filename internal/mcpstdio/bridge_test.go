@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -113,5 +115,44 @@ func TestBridgeInvalidJSONReturnsParseError(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"code":-32700`) || !strings.Contains(stdout.String(), `"id":null`) {
 		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestBridgeLocalXModemSendFileUsesProcessPWD(t *testing.T) {
+	oldWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "firmware.bin"), []byte("firmware-from-pwd"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldWD)
+
+	var uploaded []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ports/uart0/transfer/send" {
+			t.Fatalf("path=%q", r.URL.Path)
+		}
+		uploaded, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		io.WriteString(w, `{"type":"done","bytes":17,"filename":"firmware.bin"}`+"\n")
+	}))
+	defer server.Close()
+	client, _ := daemonclient.New(server.URL, "")
+	request := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"serial_xmodem_send_file","arguments":{"port":"uart0","path":"./firmware.bin","one_k":true}}}`
+	var stdout bytes.Buffer
+	bridge := &Bridge{Client: client, Stdin: strings.NewReader(request + "\n"), Stdout: &stdout, Stderr: io.Discard}
+	if err := bridge.Serve(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if string(uploaded) != "firmware-from-pwd" {
+		t.Fatalf("uploaded=%q", uploaded)
+	}
+	if !strings.Contains(stdout.String(), `"isError":false`) {
+		t.Fatalf("stdout=%s", stdout.String())
 	}
 }

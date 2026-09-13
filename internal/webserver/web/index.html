@@ -1,76 +1,543 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>en7523ctl serial console</title>
-<style>
-:root{color-scheme:dark;background:#0b0f14;color:#d8dee9;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-*{box-sizing:border-box} body{margin:0;background:#0b0f14}.top{display:flex;gap:.6rem;align-items:center;padding:.7rem;background:#111821;border-bottom:1px solid #283241;position:sticky;top:0}.top select,.top input,.top button,.panel input,.panel select,.panel button{background:#151e29;color:#e5e9f0;border:1px solid #344153;border-radius:5px;padding:.45rem .6rem}.top .grow{flex:1}.status{font-size:.85rem;color:#9aa8ba}.layout{display:grid;grid-template-columns:minmax(0,1fr) 20rem;height:calc(100vh - 56px)}.termwrap{display:flex;flex-direction:column;min-width:0}.term{flex:1;margin:0;padding:.75rem;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#05080c;color:#d6e2ef;outline:none}.inputline{display:flex;border-top:1px solid #283241;background:#0d131b}.inputline textarea{flex:1;resize:none;min-height:56px;background:#0d131b;color:#edf2f7;border:0;padding:.7rem;outline:none;font:inherit}.inputline button{margin:.55rem}.panel{border-left:1px solid #283241;background:#101720;padding:.8rem;overflow:auto}.panel h3{margin:.2rem 0 .7rem;font-size:1rem}.panel .group{padding:.7rem 0;border-bottom:1px solid #25303d}.panel label{display:block;font-size:.78rem;color:#98a8ba;margin:.35rem 0}.panel input,.panel select,.panel button{width:100%;margin:.2rem 0}.progress{height:8px;background:#283241;border-radius:4px;overflow:hidden;margin:.5rem 0}.progress>div{height:100%;width:0;background:#88c0d0}.good{color:#a3be8c}.bad{color:#bf616a}.warn{color:#ebcb8b}.small{font-size:.78rem;color:#9aa8ba}.row{display:flex;gap:.4rem}.row>*{flex:1}@media(max-width:900px){.layout{grid-template-columns:1fr}.panel{display:none}}
-</style>
-</head>
-<body>
-<div class="top">
-  <select id="port"></select>
-  <button id="refresh">Refresh</button>
-  <span id="status" class="status grow">loading…</span>
-  <input id="token" type="password" placeholder="Bearer token" autocomplete="off">
-</div>
-<div class="layout">
-  <div class="termwrap">
-    <pre id="term" class="term" tabindex="0" title="Click here for raw keyboard input"></pre>
-    <div class="inputline"><textarea id="input" placeholder="Type text here. Ctrl+Enter sends exactly; Send line appends the selected line ending."></textarea><button id="send">Send line</button></div>
-  </div>
-  <aside class="panel">
-    <div class="group">
-      <h3>Shared console</h3>
-      <button id="clear">Clear terminal</button>
-      <label><input id="rawKeys" type="checkbox" style="width:auto" checked> raw keyboard when terminal is focused</label>
-      <label>Send-line ending</label><select id="lineEnding"><option value="cr" selected>CR</option><option value="lf">LF</option><option value="crlf">CRLF</option><option value="none">none</option></select>
-      <div class="small">All browser/SSH/MCP sessions may write concurrently. Only an active XMODEM/YMODEM transfer locks UART TX.</div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>en7523ctl serial console</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        background: #0b0f14;
+        color: #d8dee9;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #0b0f14;
+      }
+      .top {
+        display: flex;
+        gap: 0.6rem;
+        align-items: center;
+        padding: 0.7rem;
+        background: #111821;
+        border-bottom: 1px solid #283241;
+        position: sticky;
+        top: 0;
+      }
+      .top select,
+      .top input,
+      .top button,
+      .panel input,
+      .panel select,
+      .panel button {
+        background: #151e29;
+        color: #e5e9f0;
+        border: 1px solid #344153;
+        border-radius: 5px;
+        padding: 0.45rem 0.6rem;
+      }
+      .top .grow {
+        flex: 1;
+      }
+      .status {
+        font-size: 0.85rem;
+        color: #9aa8ba;
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 20rem;
+        height: calc(100vh - 56px);
+      }
+      .termwrap {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+      }
+      .term {
+        flex: 1;
+        min-height: 0;
+        margin: 0;
+        padding: 0.75rem;
+        overflow-x: auto;
+        overflow-y: scroll;
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: #05080c;
+        color: #d6e2ef;
+        outline: none;
+      }
+      .inputline {
+        display: flex;
+        border-top: 1px solid #283241;
+        background: #0d131b;
+      }
+      .inputline textarea {
+        flex: 1;
+        resize: none;
+        min-height: 56px;
+        background: #0d131b;
+        color: #edf2f7;
+        border: 0;
+        padding: 0.7rem;
+        outline: none;
+        font: inherit;
+      }
+      .inputline button {
+        margin: 0.55rem;
+      }
+      .panel {
+        border-left: 1px solid #283241;
+        background: #101720;
+        padding: 0.8rem;
+        overflow: auto;
+      }
+      .panel h3 {
+        margin: 0.2rem 0 0.7rem;
+        font-size: 1rem;
+      }
+      .panel .group {
+        padding: 0.7rem 0;
+        border-bottom: 1px solid #25303d;
+      }
+      .panel label {
+        display: block;
+        font-size: 0.78rem;
+        color: #98a8ba;
+        margin: 0.35rem 0;
+      }
+      .panel input,
+      .panel select,
+      .panel button {
+        width: 100%;
+        margin: 0.2rem 0;
+      }
+      .progress {
+        height: 8px;
+        background: #283241;
+        border-radius: 4px;
+        overflow: hidden;
+        margin: 0.5rem 0;
+      }
+      .progress > div {
+        height: 100%;
+        width: 0;
+        background: #88c0d0;
+      }
+      .good {
+        color: #a3be8c;
+      }
+      .bad {
+        color: #bf616a;
+      }
+      .warn {
+        color: #ebcb8b;
+      }
+      .small {
+        font-size: 0.78rem;
+        color: #9aa8ba;
+      }
+      .row {
+        display: flex;
+        gap: 0.4rem;
+      }
+      .row > * {
+        flex: 1;
+      }
+      @media (max-width: 900px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+        .panel {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="top">
+      <select id="port"></select>
+      <button id="refresh">Refresh</button>
+      <span id="status" class="status grow">loading…</span>
+      <input
+        id="token"
+        type="password"
+        placeholder="Bearer token"
+        autocomplete="off"
+      />
     </div>
-    <div class="group">
-      <h3>Send file</h3>
-      <input id="sendFile" type="file">
-      <div class="row"><select id="sendProto"><option value="xmodem">XMODEM</option><option value="ymodem">YMODEM</option></select><select id="xmode"><option value="0">128-byte</option><option value="1">1K</option></select></div>
-      <input id="remoteName" placeholder="YMODEM remote name (optional)">
-      <button id="sendFileBtn">Send</button>
-      <div class="progress"><div id="sendProgress"></div></div><div id="sendState" class="small"></div>
+    <div class="layout">
+      <div class="termwrap">
+        <pre
+          id="term"
+          class="term"
+          tabindex="0"
+          title="Click here for raw keyboard input"
+        ></pre>
+        <div class="inputline">
+          <textarea
+            id="input"
+            placeholder="Type text here. Ctrl+Enter sends exactly; Send line appends the selected line ending."
+          ></textarea
+          ><button id="send">Send line</button>
+        </div>
+      </div>
+      <aside class="panel">
+        <div class="group">
+          <h3>Shared console</h3>
+          <button id="clear">Clear terminal</button>
+          <label
+            ><input id="rawKeys" type="checkbox" style="width: auto" checked />
+            raw keyboard when terminal is focused</label
+          >
+          <label>Send-line ending</label
+          ><select id="lineEnding">
+            <option value="cr" selected>CR</option>
+            <option value="lf">LF</option>
+            <option value="crlf">CRLF</option>
+            <option value="none">none</option>
+          </select>
+          <div class="small">
+            All browser/SSH/MCP sessions may write concurrently. Only an active
+            XMODEM/YMODEM transfer locks UART TX.
+          </div>
+        </div>
+        <div class="group">
+          <h3>Send file</h3>
+          <input id="sendFile" type="file" />
+          <div class="row">
+            <select id="sendProto">
+              <option value="xmodem">XMODEM</option>
+              <option value="ymodem">YMODEM</option></select
+            ><select id="xmode">
+              <option value="0">128-byte</option>
+              <option value="1">1K</option>
+            </select>
+          </div>
+          <input id="remoteName" placeholder="YMODEM remote name (optional)" />
+          <button id="sendFileBtn">Send</button>
+          <div class="progress"><div id="sendProgress"></div></div>
+          <div id="sendState" class="small"></div>
+        </div>
+        <div class="group">
+          <h3>Receive file</h3>
+          <select id="recvProto">
+            <option value="xmodem">XMODEM</option>
+            <option value="ymodem">YMODEM</option>
+          </select>
+          <button id="recvBtn">Receive</button>
+          <div id="recvState" class="small"></div>
+        </div>
+        <div class="group">
+          <h3>MCP</h3>
+          <div class="small">
+            Endpoint: <code>/mcp</code><br />Interactive writes are shared and
+            fail with transfer-busy only while XMODEM/YMODEM owns the UART.
+          </div>
+        </div>
+      </aside>
     </div>
-    <div class="group">
-      <h3>Receive file</h3>
-      <select id="recvProto"><option value="xmodem">XMODEM</option><option value="ymodem">YMODEM</option></select>
-      <button id="recvBtn">Receive</button>
-      <div id="recvState" class="small"></div>
-    </div>
-    <div class="group">
-      <h3>MCP</h3>
-      <div class="small">Endpoint: <code>/mcp</code><br>Interactive writes are shared and fail with transfer-busy only while XMODEM/YMODEM owns the UART.</div>
-    </div>
-  </aside>
-</div>
-<script>
-const $=id=>document.getElementById(id); let ws=null,currentPort='',wsGeneration=0;
-const decoder=new TextDecoder('utf-8',{fatal:false});
-function token(){return $('token').value.trim()}
-function authHeaders(extra={}){const h={...extra}; if(token())h.Authorization='Bearer '+token(); return h}
-async function api(url,opt={}){opt.headers=authHeaders(opt.headers||{}); const r=await fetch(url,opt); if(!r.ok){let m=await r.text();try{m=JSON.parse(m).error||m}catch{}throw new Error(m)}return r}
-function appendBytes(bytes){let t=decoder.decode(bytes,{stream:true});t=t.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g,'').replace(/\r\n/g,'\n').replace(/\r/g,'\n');$('term').textContent += t; $('term').scrollTop=$('term').scrollHeight}
-function setStatus(t,cls=''){ $('status').textContent=t; $('status').className='status '+cls }
-function wsURL(port){const proto=location.protocol==='https:'?'wss:':'ws:';const q=new URLSearchParams();if(token())q.set('token',token());return `${proto}//${location.host}/api/ports/${encodeURIComponent(port)}/ws${q.size?'?'+q.toString():''}`}
-function disconnectWS(){wsGeneration++;if(ws){try{ws.close(1000,'switching port')}catch{}ws=null}}
-function connectWS(){const port=$('port').value;if(!port)return;if(ws&&currentPort===port&&ws.readyState<=1)return;disconnectWS();currentPort=port;const generation=wsGeneration;const sock=new WebSocket(wsURL(port));ws=sock;sock.binaryType='arraybuffer';sock.onopen=()=>{if(generation!==wsGeneration)return;setStatus('WebSocket connected · shared write','good')};sock.onmessage=e=>{if(generation!==wsGeneration)return;if(typeof e.data==='string'){try{const j=JSON.parse(e.data);if(j.type==='write_error'){setStatus(j.error,j.transfer_active?'warn':'bad')}else if(j.type==='ready'){setStatus(j.transfer_active?'WebSocket connected · transfer locked':'WebSocket connected · shared write',j.transfer_active?'warn':'good')}}catch{}return}if(e.data instanceof ArrayBuffer)appendBytes(new Uint8Array(e.data));else if(e.data instanceof Blob)e.data.arrayBuffer().then(b=>appendBytes(new Uint8Array(b)))};sock.onclose=()=>{if(generation!==wsGeneration)return;setStatus('WebSocket disconnected','bad');ws=null;setTimeout(()=>{if(generation===wsGeneration)connectWS()},1000)};sock.onerror=()=>{if(generation===wsGeneration)setStatus('WebSocket error','bad')}}
-function write(data){if(!ws||ws.readyState!==WebSocket.OPEN)throw new Error('WebSocket is not connected');ws.send(data)}
-function lineEnding(){const v=$('lineEnding').value;return v==='cr'?'\r':v==='lf'?'\n':v==='crlf'?'\r\n':''}
-function sendLine(appendEnding=true){try{let t=$('input').value;if(appendEnding)t+=lineEnding();write(new TextEncoder().encode(t));$('input').value=''}catch(e){setStatus(e.message,'bad')}}
-async function refresh(){try{const r=await api('/api/ports');const j=await r.json();const old=$('port').value;$('port').innerHTML='';for(const p of j.ports){const o=document.createElement('option');o.value=p.Name;o.textContent=p.Name+' · '+(p.Connected?'connected':'disconnected')+' · '+(p.ReadOnly?'ro':'rw');$('port').appendChild(o)}if(old&&[...$('port').options].some(x=>x.value===old))$('port').value=old;const p=j.ports.find(x=>x.Name===$('port').value);if(p)updateStatus(p);connectWS()}catch(e){setStatus(e.message,'bad')}}
-function updateStatus(p){if(!p)return;const lock=p.TransferActive?'transfer locked':'shared write';setStatus(`${p.Connected?'connected':'disconnected'} · ${p.Baud} baud · ${p.Device} · ${lock}`,p.Connected?(p.TransferActive?'warn':'good'):'bad')}
-async function sendFile(){try{const f=$('sendFile').files[0];if(!f)throw new Error('select a file');const port=$('port').value;const proto=$('sendProto').value;const name=$('remoteName').value||f.name;const url=`/api/ports/${encodeURIComponent(port)}/transfer/send?protocol=${proto}&one_k=${$('xmode').value}&filename=${encodeURIComponent(name)}`;$('sendState').textContent='locking UART and transferring…';$('sendProgress').style.width='0';const r=await api(url,{method:'POST',body:f,headers:{'Content-Type':'application/octet-stream'}});const reader=r.body.getReader();const td=new TextDecoder();let buf='';for(;;){const {value,done}=await reader.read();if(done)break;buf+=td.decode(value,{stream:true});let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line)continue;const j=JSON.parse(line);if(j.type==='progress'){const pct=j.total?Math.min(100,j.bytes*100/j.total):0;$('sendProgress').style.width=pct+'%';$('sendState').textContent=`${j.bytes}/${j.total} bytes (${pct.toFixed(1)}%)`}else if(j.type==='error')throw new Error(j.error);else if(j.type==='done'){$('sendProgress').style.width='100%';$('sendState').textContent=`done: ${j.bytes} bytes`}}}}catch(e){$('sendState').textContent=e.message}finally{refresh()}}
-async function recvFile(){try{const port=$('port').value;const proto=$('recvProto').value;$('recvState').textContent='UART locked; waiting for transfer…';const r=await api(`/api/ports/${encodeURIComponent(port)}/transfer/receive?protocol=${proto}`,{method:'POST'});const blob=await r.blob();let name=r.headers.get('X-Transfer-Filename')||`${proto}-receive.bin`;const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);$('recvState').textContent=`received ${blob.size} bytes as ${name}`}catch(e){$('recvState').textContent=e.message}finally{refresh()}}
-function rawKeyBytes(e){if(!$('rawKeys').checked)return null;if(e.metaKey||e.altKey)return null;const special={Enter:'\r',Backspace:'\x7f',Tab:'\t',Escape:'\x1b',ArrowUp:'\x1b[A',ArrowDown:'\x1b[B',ArrowRight:'\x1b[C',ArrowLeft:'\x1b[D',Home:'\x1b[H',End:'\x1b[F',Delete:'\x1b[3~'};if(special[e.key])return new TextEncoder().encode(special[e.key]);if(e.ctrlKey&&e.key.length===1){const c=e.key.toUpperCase().charCodeAt(0);if(c>=64&&c<=95)return new Uint8Array([c&31])}if(!e.ctrlKey&&e.key.length===1)return new TextEncoder().encode(e.key);return null}
-$('term').addEventListener('keydown',e=>{const b=rawKeyBytes(e);if(!b)return;e.preventDefault();try{write(b)}catch(err){setStatus(err.message,'bad')}});
-$('refresh').onclick=refresh;$('port').onchange=()=>{currentPort='';disconnectWS();connectWS();refresh()};$('send').onclick=()=>sendLine(true);$('clear').onclick=()=>$('term').textContent='';$('sendFileBtn').onclick=sendFile;$('recvBtn').onclick=recvFile;$('token').onchange=()=>{currentPort='';disconnectWS();refresh()};$('input').addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();sendLine(false)}});window.addEventListener('beforeunload',disconnectWS);
-refresh(); setInterval(refresh,5000);
-</script>
-</body>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let ws = null,
+        currentPort = "",
+        wsGeneration = 0;
+      const decoder = new TextDecoder("utf-8", { fatal: false });
+      function token() {
+        return $("token").value.trim();
+      }
+      function authHeaders(extra = {}) {
+        const h = { ...extra };
+        if (token()) h.Authorization = "Bearer " + token();
+        return h;
+      }
+      async function api(url, opt = {}) {
+        opt.headers = authHeaders(opt.headers || {});
+        const r = await fetch(url, opt);
+        if (!r.ok) {
+          let m = await r.text();
+          try {
+            m = JSON.parse(m).error || m;
+          } catch {}
+          throw new Error(m);
+        }
+        return r;
+      }
+      function appendBytes(bytes) {
+        const term = $("term");
+        const followLog =
+          term.scrollTop + term.clientHeight >= term.scrollHeight - 1;
+        let t = decoder.decode(bytes, { stream: true });
+        t = t
+          .replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "")
+          .replace(/\r\n/g, "\n")
+          .replace(/\r/g, "\n");
+        term.textContent += t;
+        if (followLog) term.scrollTop = term.scrollHeight;
+      }
+      function setStatus(t, cls = "") {
+        $("status").textContent = t;
+        $("status").className = "status " + cls;
+      }
+      function wsURL(port) {
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const q = new URLSearchParams();
+        if (token()) q.set("token", token());
+        return `${proto}//${location.host}/api/ports/${encodeURIComponent(port)}/ws${q.size ? "?" + q.toString() : ""}`;
+      }
+      function disconnectWS() {
+        wsGeneration++;
+        if (ws) {
+          try {
+            ws.close(1000, "switching port");
+          } catch {}
+          ws = null;
+        }
+      }
+      function connectWS() {
+        const port = $("port").value;
+        if (!port) return;
+        if (ws && currentPort === port && ws.readyState <= 1) return;
+        disconnectWS();
+        currentPort = port;
+        const generation = wsGeneration;
+        const sock = new WebSocket(wsURL(port));
+        ws = sock;
+        sock.binaryType = "arraybuffer";
+        sock.onopen = () => {
+          if (generation !== wsGeneration) return;
+          setStatus("WebSocket connected · shared write", "good");
+        };
+        sock.onmessage = (e) => {
+          if (generation !== wsGeneration) return;
+          if (typeof e.data === "string") {
+            try {
+              const j = JSON.parse(e.data);
+              if (j.type === "write_error") {
+                setStatus(j.error, j.transfer_active ? "warn" : "bad");
+              } else if (j.type === "ready") {
+                setStatus(
+                  j.transfer_active
+                    ? "WebSocket connected · transfer locked"
+                    : "WebSocket connected · shared write",
+                  j.transfer_active ? "warn" : "good",
+                );
+              }
+            } catch {}
+            return;
+          }
+          if (e.data instanceof ArrayBuffer)
+            appendBytes(new Uint8Array(e.data));
+          else if (e.data instanceof Blob)
+            e.data.arrayBuffer().then((b) => appendBytes(new Uint8Array(b)));
+        };
+        sock.onclose = () => {
+          if (generation !== wsGeneration) return;
+          setStatus("WebSocket disconnected", "bad");
+          ws = null;
+          setTimeout(() => {
+            if (generation === wsGeneration) connectWS();
+          }, 1000);
+        };
+        sock.onerror = () => {
+          if (generation === wsGeneration) setStatus("WebSocket error", "bad");
+        };
+      }
+      function write(data) {
+        if (!ws || ws.readyState !== WebSocket.OPEN)
+          throw new Error("WebSocket is not connected");
+        ws.send(data);
+      }
+      function lineEnding() {
+        const v = $("lineEnding").value;
+        return v === "cr"
+          ? "\r"
+          : v === "lf"
+            ? "\n"
+            : v === "crlf"
+              ? "\r\n"
+              : "";
+      }
+      function sendLine(appendEnding = true) {
+        try {
+          let t = $("input").value;
+          if (appendEnding) t += lineEnding();
+          write(new TextEncoder().encode(t));
+          $("input").value = "";
+        } catch (e) {
+          setStatus(e.message, "bad");
+        }
+      }
+      async function refresh() {
+        try {
+          const r = await api("/api/ports");
+          const j = await r.json();
+          const old = $("port").value;
+          $("port").innerHTML = "";
+          for (const p of j.ports) {
+            const o = document.createElement("option");
+            o.value = p.Name;
+            o.textContent =
+              p.Name +
+              " · " +
+              (p.Connected ? "connected" : "disconnected") +
+              " · " +
+              (p.ReadOnly ? "ro" : "rw");
+            $("port").appendChild(o);
+          }
+          if (old && [...$("port").options].some((x) => x.value === old))
+            $("port").value = old;
+          const p = j.ports.find((x) => x.Name === $("port").value);
+          if (p) updateStatus(p);
+          connectWS();
+        } catch (e) {
+          setStatus(e.message, "bad");
+        }
+      }
+      function updateStatus(p) {
+        if (!p) return;
+        const lock = p.TransferActive ? "transfer locked" : "shared write";
+        setStatus(
+          `${p.Connected ? "connected" : "disconnected"} · ${p.Baud} baud · ${p.Device} · ${lock}`,
+          p.Connected ? (p.TransferActive ? "warn" : "good") : "bad",
+        );
+      }
+      async function sendFile() {
+        try {
+          const f = $("sendFile").files[0];
+          if (!f) throw new Error("select a file");
+          const port = $("port").value;
+          const proto = $("sendProto").value;
+          const name = $("remoteName").value || f.name;
+          const url = `/api/ports/${encodeURIComponent(port)}/transfer/send?protocol=${proto}&one_k=${$("xmode").value}&filename=${encodeURIComponent(name)}`;
+          $("sendState").textContent = "locking UART and transferring…";
+          $("sendProgress").style.width = "0";
+          const r = await api(url, {
+            method: "POST",
+            body: f,
+            headers: { "Content-Type": "application/octet-stream" },
+          });
+          const reader = r.body.getReader();
+          const td = new TextDecoder();
+          let buf = "";
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += td.decode(value, { stream: true });
+            let i;
+            while ((i = buf.indexOf("\n")) >= 0) {
+              const line = buf.slice(0, i);
+              buf = buf.slice(i + 1);
+              if (!line) continue;
+              const j = JSON.parse(line);
+              if (j.type === "progress") {
+                const pct = j.total
+                  ? Math.min(100, (j.bytes * 100) / j.total)
+                  : 0;
+                $("sendProgress").style.width = pct + "%";
+                $("sendState").textContent =
+                  `${j.bytes}/${j.total} bytes (${pct.toFixed(1)}%)`;
+              } else if (j.type === "error") throw new Error(j.error);
+              else if (j.type === "done") {
+                $("sendProgress").style.width = "100%";
+                $("sendState").textContent = `done: ${j.bytes} bytes`;
+              }
+            }
+          }
+        } catch (e) {
+          $("sendState").textContent = e.message;
+        } finally {
+          refresh();
+        }
+      }
+      async function recvFile() {
+        try {
+          const port = $("port").value;
+          const proto = $("recvProto").value;
+          $("recvState").textContent = "UART locked; waiting for transfer…";
+          const r = await api(
+            `/api/ports/${encodeURIComponent(port)}/transfer/receive?protocol=${proto}`,
+            { method: "POST" },
+          );
+          const blob = await r.blob();
+          let name =
+            r.headers.get("X-Transfer-Filename") || `${proto}-receive.bin`;
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = name;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+          $("recvState").textContent = `received ${blob.size} bytes as ${name}`;
+        } catch (e) {
+          $("recvState").textContent = e.message;
+        } finally {
+          refresh();
+        }
+      }
+      function rawKeyBytes(e) {
+        if (!$("rawKeys").checked) return null;
+        if (e.metaKey || e.altKey) return null;
+        const special = {
+          Enter: "\r",
+          Backspace: "\x7f",
+          Tab: "\t",
+          Escape: "\x1b",
+          ArrowUp: "\x1b[A",
+          ArrowDown: "\x1b[B",
+          ArrowRight: "\x1b[C",
+          ArrowLeft: "\x1b[D",
+          Home: "\x1b[H",
+          End: "\x1b[F",
+          Delete: "\x1b[3~",
+        };
+        if (special[e.key]) return new TextEncoder().encode(special[e.key]);
+        if (e.ctrlKey && e.key.length === 1) {
+          const c = e.key.toUpperCase().charCodeAt(0);
+          if (c >= 64 && c <= 95) return new Uint8Array([c & 31]);
+        }
+        if (!e.ctrlKey && e.key.length === 1)
+          return new TextEncoder().encode(e.key);
+        return null;
+      }
+      $("term").addEventListener("keydown", (e) => {
+        const b = rawKeyBytes(e);
+        if (!b) return;
+        e.preventDefault();
+        try {
+          write(b);
+        } catch (err) {
+          setStatus(err.message, "bad");
+        }
+      });
+      $("refresh").onclick = refresh;
+      $("port").onchange = () => {
+        currentPort = "";
+        disconnectWS();
+        connectWS();
+        refresh();
+      };
+      $("send").onclick = () => sendLine(true);
+      $("clear").onclick = () => ($("term").textContent = "");
+      $("sendFileBtn").onclick = sendFile;
+      $("recvBtn").onclick = recvFile;
+      $("token").onchange = () => {
+        currentPort = "";
+        disconnectWS();
+        refresh();
+      };
+      $("input").addEventListener("keydown", (e) => {
+        if (e.ctrlKey && e.key === "Enter") {
+          e.preventDefault();
+          sendLine(false);
+        }
+      });
+      window.addEventListener("beforeunload", disconnectWS);
+      refresh();
+      setInterval(refresh, 5000);
+    </script>
+  </body>
 </html>

@@ -4,13 +4,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/daemonclient"
 )
@@ -30,8 +35,10 @@ type Bridge struct {
 	Stdout          io.Writer
 	Stderr          io.Writer
 	MaxMessageBytes int
+	ClientID        string
 
-	writeMu sync.Mutex
+	writeMu   sync.Mutex
+	eventOnce sync.Once
 }
 
 type requestEnvelope struct {
@@ -67,6 +74,13 @@ func (b *Bridge) normalize() error {
 	if b.MaxMessageBytes <= 0 {
 		b.MaxMessageBytes = DefaultMaxMessage
 	}
+	if b.ClientID == "" {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return fmt.Errorf("generate MCP bridge client id: %w", err)
+		}
+		b.ClientID = hex.EncodeToString(id[:])
+	}
 	return nil
 }
 
@@ -77,6 +91,8 @@ func (b *Bridge) Serve(ctx context.Context) error {
 	if err := b.normalize(); err != nil {
 		return err
 	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	scanner := bufio.NewScanner(b.Stdin)
 	scanner.Buffer(make([]byte, 64<<10), b.MaxMessageBytes)
@@ -91,9 +107,9 @@ func (b *Bridge) Serve(ctx context.Context) error {
 		payload := append([]byte(nil), line...)
 
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			wg.Wait()
-			return ctx.Err()
+			return runCtx.Err()
 		case sem <- struct{}{}:
 		}
 
@@ -101,12 +117,13 @@ func (b *Bridge) Serve(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			b.forward(ctx, payload)
+			b.forward(runCtx, payload)
 		}()
 	}
 
 	err := scanner.Err()
 	wg.Wait()
+	cancel()
 	if err != nil {
 		return fmt.Errorf("MCP stdio read: %w", err)
 	}
@@ -120,12 +137,19 @@ func (b *Bridge) forward(ctx context.Context, payload []byte) {
 		return
 	}
 
+	if envelope.Method == "tools/call" {
+		if handled := b.handleLocalTool(ctx, envelope); handled {
+			return
+		}
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.Client.BaseURL+b.Path, bytes.NewReader(payload))
 	if err != nil {
 		b.handleTransportError(envelope.ID, err)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-En7523ctl-MCP-Client", b.ClientID)
 	if b.Client.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+b.Client.Token)
 	}
@@ -162,6 +186,9 @@ func (b *Bridge) forward(ctx context.Context, payload []byte) {
 		}
 		if json.Unmarshal(body, &response) == nil && response.JSONRPC == "2.0" {
 			b.writeProtocol(body)
+			if toolCallName(envelope.Params) == "serial_watch_add" {
+				b.startEventPump(ctx)
+			}
 			return
 		}
 	}
@@ -178,6 +205,177 @@ func (b *Bridge) forward(ctx context.Context, payload []byte) {
 		message += ": " + string(body)
 	}
 	b.writeLocalError(envelope.ID, -32000, message)
+}
+
+type toolCallEnvelope struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+	Meta      map[string]any `json:"_meta"`
+}
+
+func toolCallName(params json.RawMessage) string {
+	var call toolCallEnvelope
+	if len(params) == 0 || json.Unmarshal(params, &call) != nil {
+		return ""
+	}
+	return call.Name
+}
+
+func (b *Bridge) handleLocalTool(ctx context.Context, envelope requestEnvelope) bool {
+	var call toolCallEnvelope
+	if json.Unmarshal(envelope.Params, &call) != nil {
+		return false
+	}
+	switch call.Name {
+	case "serial_xmodem_send_file", "serial_xmodem_receive_file", "serial_ymodem_send_file", "serial_ymodem_receive_file":
+	default:
+		return false
+	}
+
+	if isNotification(envelope.ID) {
+		fmt.Fprintf(b.Stderr, "en7523ctl MCP local file tool %s requires a request id\n", call.Name)
+		return true
+	}
+	args := call.Arguments
+	port, _ := args["port"].(string)
+	if port == "" {
+		b.writeToolResult(envelope, map[string]any{"error": "port is required"}, true)
+		return true
+	}
+
+	var result map[string]any
+	var err error
+	switch call.Name {
+	case "serial_xmodem_send_file":
+		file, _ := args["path"].(string)
+		if file == "" {
+			err = errors.New("path is required")
+			break
+		}
+		err = b.Client.SendFile(ctx, port, file, "xmodem", "", boolArg(args, "one_k"), nil)
+		if err == nil {
+			result = map[string]any{"protocol": "xmodem", "path": file, "sent": true, "one_k": boolArg(args, "one_k")}
+		}
+	case "serial_ymodem_send_file":
+		file, _ := args["path"].(string)
+		if file == "" {
+			err = errors.New("path is required")
+			break
+		}
+		remote, _ := args["filename"].(string)
+		err = b.Client.SendFile(ctx, port, file, "ymodem", remote, false, nil)
+		if err == nil {
+			result = map[string]any{"protocol": "ymodem", "path": file, "filename": remote, "sent": true}
+		}
+	case "serial_xmodem_receive_file":
+		dst, _ := args["path"].(string)
+		local, n, recvErr := b.Client.ReceiveFile(ctx, port, "xmodem", dst)
+		err = recvErr
+		if err == nil {
+			result = map[string]any{"protocol": "xmodem", "path": local, "bytes": n}
+		}
+	case "serial_ymodem_receive_file":
+		dir, _ := args["dir"].(string)
+		if dir == "" {
+			dir = "."
+		}
+		local, n, recvErr := b.Client.ReceiveFile(ctx, port, "ymodem", dir)
+		err = recvErr
+		if err == nil {
+			result = map[string]any{"protocol": "ymodem", "path": local, "bytes": n}
+		}
+	}
+	if err != nil {
+		b.writeToolResult(envelope, map[string]any{"error": err.Error()}, true)
+		return true
+	}
+	b.writeToolResult(envelope, result, false)
+	return true
+}
+
+func boolArg(args map[string]any, key string) bool {
+	v, _ := args[key].(bool)
+	return v
+}
+
+func (b *Bridge) writeToolResult(envelope requestEnvelope, structured map[string]any, isErr bool) {
+	text, _ := json.Marshal(structured)
+	result := map[string]any{
+		"content":           []map[string]any{{"type": "text", "text": string(text)}},
+		"structuredContent": structured,
+		"isError":           isErr,
+	}
+	var meta modernMetaEnvelope
+	if json.Unmarshal(envelope.Params, &meta) == nil && meta.Meta != nil {
+		if _, ok := meta.Meta["io.modelcontextprotocol/protocolVersion"]; ok {
+			result["resultType"] = "complete"
+			result["_meta"] = map[string]any{"io.modelcontextprotocol/serverInfo": map[string]string{"name": "en7523ctl", "version": "1"}}
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(envelope.ID), "result": result})
+	b.writeProtocol(payload)
+}
+
+func (b *Bridge) startEventPump(ctx context.Context) {
+	b.eventOnce.Do(func() { go b.eventPump(ctx) })
+}
+
+type watchEventsResponse struct {
+	Events     []map[string]any `json:"events"`
+	NextCursor string           `json:"next_cursor"`
+}
+
+func (b *Bridge) eventPump(ctx context.Context) {
+	var cursor uint64
+	for ctx.Err() == nil {
+		endpoint, err := url.Parse(b.Client.BaseURL + "/api/mcp/events")
+		if err != nil {
+			return
+		}
+		q := endpoint.Query()
+		q.Set("cursor", strconv.FormatUint(cursor, 10))
+		q.Set("wait_ms", "25000")
+		endpoint.RawQuery = q.Encode()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("X-En7523ctl-MCP-Client", b.ClientID)
+		if b.Client.Token != "" {
+			req.Header.Set("Authorization", "Bearer "+b.Client.Token)
+		}
+		resp, err := b.Client.HTTP.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			time.Sleep(time.Second)
+			continue
+		}
+		var envelope watchEventsResponse
+		if resp.StatusCode/100 == 2 {
+			_ = json.NewDecoder(io.LimitReader(resp.Body, int64(b.MaxMessageBytes))).Decode(&envelope)
+		}
+		resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			if resp.StatusCode == http.StatusNotFound {
+				return
+			}
+			time.Sleep(time.Second)
+			continue
+		}
+		if next, err := strconv.ParseUint(envelope.NextCursor, 10, 64); err == nil {
+			cursor = next
+		}
+		for _, event := range envelope.Events {
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "notifications/en7523ctl/serial_match",
+				"params":  event,
+			})
+			b.writeProtocol(payload)
+		}
+	}
 }
 
 func setMCPHeaders(req *http.Request, envelope requestEnvelope) {

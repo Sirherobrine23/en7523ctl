@@ -243,8 +243,10 @@ func serve(ctx context.Context, cfg config.Config, showUartLog, forceTFTP, disab
 
 	// The TFTP server runs alongside the serial daemon by default. It is only
 	// skipped when the configuration or the command line asks for it.
+	var tftpServer *tftpd.Server
 	if tftpRunsWithDaemon(cfg.TFTP, forceTFTP, disableTFTP) {
-		if err := startTFTP(ctx, cfg.TFTP, server, forceTFTP); err != nil {
+		tftpServer, err = startTFTP(ctx, cfg.TFTP, server, forceTFTP)
+		if err != nil {
 			return err
 		}
 	}
@@ -257,6 +259,7 @@ func serve(ctx context.Context, cfg config.Config, showUartLog, forceTFTP, disab
 	if err != nil {
 		return err
 	}
+	httpServer.AttachTFTP(tftpServer)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	errCh := make(chan error, 2)
@@ -272,7 +275,7 @@ func serve(ctx context.Context, cfg config.Config, showUartLog, forceTFTP, disab
 // serial daemon keeps running and the reason is logged, so a host without the
 // privileges for UDP/69 or without the served directory still collects UART
 // logs.
-func startTFTP(ctx context.Context, cfg config.TFTPConfig, server *sshserver.Server, forced bool) error {
+func startTFTP(ctx context.Context, cfg config.TFTPConfig, server *sshserver.Server, forced bool) (*tftpd.Server, error) {
 	required := forced || cfg.ExplicitlyEnabled()
 
 	tftpServer, err := tftpd.New(cfg)
@@ -283,7 +286,7 @@ func startTFTP(ctx context.Context, cfg config.TFTPConfig, server *sshserver.Ser
 	}
 	if err != nil {
 		if required {
-			return fmt.Errorf("tftp: %w", err)
+			return nil, fmt.Errorf("tftp: %w", err)
 		}
 		hint := ""
 		switch {
@@ -293,7 +296,7 @@ func startTFTP(ctx context.Context, cfg config.TFTPConfig, server *sshserver.Ser
 			hint = "; point tftp.root at an existing directory or set tftp.create_dirs"
 		}
 		log.Printf("tftp server not started: %v%s", err, hint)
-		return nil
+		return nil, nil
 	}
 
 	server.AttachTFTP(tftpServer)
@@ -302,7 +305,7 @@ func startTFTP(ctx context.Context, cfg config.TFTPConfig, server *sshserver.Ser
 			log.Printf("tftp server stopped: %v", err)
 		}
 	}()
-	return nil
+	return tftpServer, nil
 }
 
 func keygen(path string) error {

@@ -81,3 +81,28 @@ func TestToolWriteDataLineEnding(t *testing.T) {
 		t.Fatalf("got %q want %q", got, "help\\r")
 	}
 }
+
+func TestMCPToolsIncludeTransfersWatchesAndTFTP(t *testing.T) {
+	s := &Server{cfg: config.WebConfig{MCP: config.MCPConfig{MaxReadBytes: 65536}}, watches: newWatchManager()}
+	tools := s.mcpTools()
+	want := map[string]bool{
+		"serial_watch_add":           false,
+		"serial_watch_poll":          false,
+		"serial_xmodem_send":         false,
+		"serial_xmodem_send_file":    false,
+		"serial_ymodem_receive_file": false,
+		"serial_log_tail":            false,
+		"tftp_status":                false,
+		"tftp_find":                  false,
+	}
+	for _, tool := range tools {
+		if _, ok := want[tool.Name]; ok {
+			want[tool.Name] = true
+		}
+	}
+	for name, found := range want {
+		if !found {
+			t.Errorf("missing MCP tool %s", name)
+		}
+	}
+}

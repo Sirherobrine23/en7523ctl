@@ -1,7 +1,7 @@
 BINARY ?= en7523ctl
 PREFIX ?= $(HOME)/.local
 
-.PHONY: all build test vet install clean
+.PHONY: all build test vet install clean setcap
 
 all: build
 
@@ -14,8 +14,11 @@ test:
 vet:
 	go vet ./...
 
-install: build
+install: clean build
 	install -Dm0755 $(BINARY) $(DESTDIR)$(PREFIX)/bin/$(BINARY)
+
+setcap:
+	sudo setcap 'cap_net_bind_service=+ep' $(DESTDIR)$(PREFIX)/bin/$(BINARY)
 
 clean:
 	rm -f $(BINARY)
