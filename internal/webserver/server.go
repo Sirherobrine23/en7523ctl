@@ -22,6 +22,7 @@ import (
 	_ "embed"
 
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/modemcmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/tftpd"
 )
@@ -96,11 +97,10 @@ func loopbackListen(addr string) bool {
 // AttachTFTP exposes the daemon TFTP server to MCP read-only inspection tools.
 func (s *Server) AttachTFTP(server *tftpd.Server) { s.tftp = server }
 
-func (s *Server) Serve(ctx context.Context) error {
-	s.rootCtx = ctx
+func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 	if s.cfg.Enabled {
-		mux.HandleFunc("GET /", s.serveIndex)
+		mux.HandleFunc("GET /{$}", s.serveIndex)
 		mux.HandleFunc("GET /api/ports", s.auth(s.handlePorts))
 		mux.HandleFunc("GET /api/ports/{name}/ws", s.auth(s.handleWebSocket))
 		mux.HandleFunc("GET /api/ports/{name}/read", s.auth(s.handleRead))
@@ -109,10 +109,15 @@ func (s *Server) Serve(ctx context.Context) error {
 		mux.HandleFunc("POST /api/ports/{name}/transfer/receive", s.auth(s.handleTransferReceive))
 	}
 	if s.cfg.MCP.Enabled {
-		mux.HandleFunc("POST "+s.cfg.MCP.Path, s.auth(s.handleMCP))
+		mux.HandleFunc(s.cfg.MCP.Path, s.auth(s.newMCPHandler().ServeHTTP))
 		mux.HandleFunc("GET /api/mcp/events", s.auth(s.handleMCPEvents))
 	}
+	return mux
+}
 
+func (s *Server) Serve(ctx context.Context) error {
+	s.rootCtx = ctx
+	mux := s.handler()
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
 		return err
@@ -299,7 +304,7 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid wait_ms"})
 			return
 		}
-		wait = min(time.Duration(ms) * time.Millisecond, s.cfg.MCP.MaxWait.Duration)
+		wait = min(time.Duration(ms)*time.Millisecond, s.cfg.MCP.MaxWait.Duration)
 	}
 	data, next, truncated, err := p.WaitReadSince(r.Context(), cursor, max, wait)
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -376,10 +381,11 @@ func (s *Server) handleTransferSend(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+	commands := modemcmd.Commands{PreSend: r.URL.Query().Get("pre_send"), PostSend: r.URL.Query().Get("post_send")}
 	if protocol == "xmodem" {
-		err = lease.XModemSend(r.Context(), data, r.URL.Query().Get("one_k") == "1", progress)
+		err = lease.XModemSendWithCommands(r.Context(), data, r.URL.Query().Get("one_k") == "1", commands, progress)
 	} else {
-		err = lease.YModemSend(r.Context(), data, filename, progress)
+		err = lease.YModemSendWithCommands(r.Context(), data, filename, commands, progress)
 	}
 	if err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": err.Error()})

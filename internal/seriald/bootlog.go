@@ -21,7 +21,9 @@ var (
 	// TODO: Move to the serial port configuration.
 	rebootMarkers = [][]byte{
 		[]byte("Secure key does not exist"),
+		[]byte("dram_type = 4, speed = 1866"),
 		[]byte("EN7523DRAMC"),
+		[]byte("EN7523 DRAMC"),
 		[]byte("BGA IC"),
 		[]byte("QFP IC"),
 	}

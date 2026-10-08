@@ -12,11 +12,13 @@ import (
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/cmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/daemonclient"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/modemcmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/progressbar"
 )
 
 func init() {
 	app.Commands = append(app.Commands, clientCommands()...)
+	app.ConfigureShellCompletionCommand = configureShellCompletionCommand
 }
 
 func daemonClient(ctx context.Context, c *cli.Command) (*daemonclient.Client, error) {
@@ -71,16 +73,19 @@ func clientCommands() []*cli.Command {
 			},
 		},
 		{
-			Name:      "xmodem-send",
-			Aliases:   []string{"xsend"},
-			Usage:     "send a local file through a daemon-managed UART using XMODEM",
-			ArgsUsage: "<port> <file>",
+			Name:          "xmodem-send",
+			Aliases:       []string{"xsend"},
+			Usage:         "send a local file through a daemon-managed UART using XMODEM",
+			ArgsUsage:     "<port> <file>",
+			ShellComplete: completeModemCommand,
 			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "pre-send", Usage: "UART command before sending; supports {fileSize}, {fileSizeHex}, {fileName}, {remoteName}; appends Enter"},
+				&cli.StringFlag{Name: "post-send", Usage: "UART command after successful sending; supports the same placeholders as --pre-send; appends Enter"},
 				&cli.BoolFlag{Name: "1k", Usage: "use 1024-byte XMODEM-1K packets"},
 			},
 			Action: func(ctx context.Context, c *cli.Command) error {
 				if c.Args().Len() != 2 {
-					return errors.New("usage: en7523ctl xmodem-send <port> <file> [--1k]")
+					return errors.New("usage: en7523ctl xmodem-send <port> <file> [--1k] [--pre-send command] [--post-send command]")
 				}
 				client, err := daemonClient(ctx, c)
 				if err != nil {
@@ -92,7 +97,7 @@ func clientCommands() []*cli.Command {
 					return err
 				}
 				bar := progressbar.New(os.Stderr, "XMODEM send", st.Size())
-				err = client.SendFile(ctx, c.Args().Get(0), path, "xmodem", filepath.Base(path), c.Bool("1k"), bar.Update)
+				err = client.SendFileWithCommands(ctx, c.Args().Get(0), path, "xmodem", filepath.Base(path), c.Bool("1k"), modemSendCommands(c), bar.Update)
 				if err != nil {
 					bar.Abort("failed")
 					return err
@@ -103,13 +108,18 @@ func clientCommands() []*cli.Command {
 			},
 		},
 		{
-			Name:      "ymodem-send",
-			Aliases:   []string{"ysend"},
-			Usage:     "send a local file through a daemon-managed UART using YMODEM",
-			ArgsUsage: "<port> <file> [remote-name]",
+			Name:          "ymodem-send",
+			Aliases:       []string{"ysend"},
+			Usage:         "send a local file through a daemon-managed UART using YMODEM",
+			ArgsUsage:     "<port> <file> [remote-name]",
+			ShellComplete: completeModemCommand,
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "pre-send", Usage: "UART command before sending; supports {fileSize}, {fileSizeHex}, {fileName}, {remoteName}; appends Enter"},
+				&cli.StringFlag{Name: "post-send", Usage: "UART command after successful sending; supports the same placeholders as --pre-send; appends Enter"},
+			},
 			Action: func(ctx context.Context, c *cli.Command) error {
 				if c.Args().Len() < 2 || c.Args().Len() > 3 {
-					return errors.New("usage: en7523ctl ymodem-send <port> <file> [remote-name]")
+					return errors.New("usage: en7523ctl ymodem-send <port> <file> [remote-name] [--pre-send command] [--post-send command]")
 				}
 				client, err := daemonClient(ctx, c)
 				if err != nil {
@@ -125,7 +135,7 @@ func clientCommands() []*cli.Command {
 					remoteName = c.Args().Get(2)
 				}
 				bar := progressbar.New(os.Stderr, "YMODEM send", st.Size())
-				err = client.SendFile(ctx, c.Args().Get(0), path, "ymodem", remoteName, false, bar.Update)
+				err = client.SendFileWithCommands(ctx, c.Args().Get(0), path, "ymodem", remoteName, false, modemSendCommands(c), bar.Update)
 				if err != nil {
 					bar.Abort("failed")
 					return err
@@ -136,10 +146,11 @@ func clientCommands() []*cli.Command {
 			},
 		},
 		{
-			Name:      "xmodem-receive",
-			Aliases:   []string{"xrecv"},
-			Usage:     "receive XMODEM from a daemon-managed UART into the local PWD",
-			ArgsUsage: "<port> [file]",
+			Name:          "xmodem-receive",
+			Aliases:       []string{"xrecv"},
+			Usage:         "receive XMODEM from a daemon-managed UART into the local PWD",
+			ArgsUsage:     "<port> [file]",
+			ShellComplete: completeModemCommand,
 			Action: func(ctx context.Context, c *cli.Command) error {
 				if c.Args().Len() < 1 || c.Args().Len() > 2 {
 					return errors.New("usage: en7523ctl xmodem-receive <port> [file]")
@@ -161,10 +172,11 @@ func clientCommands() []*cli.Command {
 			},
 		},
 		{
-			Name:      "ymodem-receive",
-			Aliases:   []string{"yrecv"},
-			Usage:     "receive YMODEM from a daemon-managed UART into the local PWD",
-			ArgsUsage: "<port> [dir]",
+			Name:          "ymodem-receive",
+			Aliases:       []string{"yrecv"},
+			Usage:         "receive YMODEM from a daemon-managed UART into the local PWD",
+			ArgsUsage:     "<port> [dir]",
+			ShellComplete: completeModemCommand,
 			Action: func(ctx context.Context, c *cli.Command) error {
 				if c.Args().Len() < 1 || c.Args().Len() > 2 {
 					return errors.New("usage: en7523ctl ymodem-receive <port> [dir]")
@@ -186,4 +198,8 @@ func clientCommands() []*cli.Command {
 			},
 		},
 	}
+}
+
+func modemSendCommands(c *cli.Command) modemcmd.Commands {
+	return modemcmd.Commands{PreSend: c.String("pre-send"), PostSend: c.String("post-send")}
 }

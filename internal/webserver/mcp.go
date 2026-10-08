@@ -14,221 +14,63 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
 )
 
 const (
-	mcpModernVersion       = "2026-07-28"
-	mcpLegacyVersion       = "2025-11-25"
 	mcpInlineTransferLimit = 4 << 20
 	mcpMaxRequestBytes     = 8 << 20
 )
 
-type rpcRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Data    any    `json:"data,omitempty"`
-}
-
 type toolDefinition struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string
+	Description string
+	InputSchema map[string]any
 }
 
-func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	defer r.Body.Close()
-	var req rpcRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, mcpMaxRequestBytes))
-	if err := dec.Decode(&req); err != nil {
-		s.writeRPC(w, http.StatusBadRequest, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
-		return
-	}
-	if req.JSONRPC != "2.0" || req.Method == "" {
-		s.writeRPC(w, http.StatusBadRequest, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32600, Message: "invalid request"}})
-		return
-	}
-
-	modern := r.Header.Get("MCP-Protocol-Version") != ""
-	if modern {
-		requestedVersion := r.Header.Get("MCP-Protocol-Version")
-		if requestedVersion != mcpModernVersion {
-			s.writeRPC(w, http.StatusBadRequest, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32022, Message: "unsupported protocol version", Data: map[string]any{"supported": []string{mcpModernVersion}, "requested": requestedVersion}}})
-			return
-		}
-		if rpcErr := validateModernRequestMeta(req.Params, requestedVersion); rpcErr != nil {
-			s.writeRPC(w, http.StatusBadRequest, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpcErr})
-			return
-		}
-		if got := r.Header.Get("Mcp-Method"); got == "" || got != req.Method {
-			s.writeRPC(w, http.StatusBadRequest, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32020, Message: "Mcp-Method header mismatch"}})
-			return
-		}
-		if req.Method == "tools/call" {
-			var p struct {
-				Name string `json:"name"`
+// newMCPHandler delegates the protocol and transport lifecycle to the SDK.
+// UART cursors and watch ownership are daemon state, independent of MCP sessions.
+func (s *Server) newMCPHandler() http.Handler {
+	server := mcp.NewServer(&mcp.Implementation{Name: "en7523ctl", Version: "1"}, &mcp.ServerOptions{
+		Instructions: "Use serial_list_ports first. Preserve next_cursor from serial_read/serial_write_and_read for incremental UART reads. Cursors are monotonic byte offsets for the daemon lifetime.",
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
+			c.TTLMs = 30000
+			c.CacheScope = "private"
+		},
+	})
+	for _, definition := range s.mcpTools() {
+		mcp.AddTool(server, &mcp.Tool{
+			Name: definition.Name, Description: definition.Description, InputSchema: definition.InputSchema,
+		}, func(ctx context.Context, req *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+			owner := "anonymous"
+			if req.Extra != nil {
+				if id := strings.TrimSpace(req.Extra.Header.Get("X-En7523ctl-MCP-Client")); id != "" {
+					if len(id) > 128 {
+						return nil, nil, errors.New("MCP client id is too long")
+					}
+					owner = id
+				}
 			}
-			_ = json.Unmarshal(req.Params, &p)
-			if p.Name == "" || r.Header.Get("Mcp-Name") != p.Name {
-				s.writeRPC(w, http.StatusBadRequest, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32020, Message: "Mcp-Name header mismatch"}})
-				return
+			ctx = context.WithValue(ctx, mcpOwnerContextKey{}, owner)
+			result, err := s.runMCPTool(ctx, req.Params.Name, args)
+			if err != nil {
+				payload := map[string]any{"error": err.Error()}
+				text, _ := json.Marshal(payload)
+				return &mcp.CallToolResult{
+					Content:           []mcp.Content{&mcp.TextContent{Text: string(text)}},
+					StructuredContent: payload, IsError: true,
+				}, nil, nil
 			}
-		}
+			return nil, result, nil
+		})
 	}
-
-	if len(req.ID) == 0 || string(req.ID) == "null" {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-
-	owner := strings.TrimSpace(r.Header.Get("X-En7523ctl-MCP-Client"))
-	if owner == "" {
-		owner = "anonymous"
-	}
-	if len(owner) > 128 {
-		owner = owner[:128]
-	}
-	ctx := context.WithValue(r.Context(), mcpOwnerContextKey{}, owner)
-	result, rpcErr := s.dispatchMCP(ctx, req, modern)
-	if modern && rpcErr == nil {
-		result = stampModernResult(result)
-	}
-	status := http.StatusOK
-	if rpcErr != nil && modern && rpcErr.Code >= -32022 && rpcErr.Code <= -32020 {
-		status = http.StatusBadRequest
-	}
-	s.writeRPC(w, status, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcErr})
-}
-
-func validateModernRequestMeta(params json.RawMessage, headerVersion string) *rpcError {
-	var envelope struct {
-		Meta map[string]json.RawMessage `json:"_meta"`
-	}
-	if len(params) == 0 || json.Unmarshal(params, &envelope) != nil || envelope.Meta == nil {
-		return &rpcError{Code: -32602, Message: "modern MCP requests require params._meta"}
-	}
-
-	var bodyVersion string
-	versionRaw, ok := envelope.Meta["io.modelcontextprotocol/protocolVersion"]
-	if !ok || json.Unmarshal(versionRaw, &bodyVersion) != nil || bodyVersion == "" {
-		return &rpcError{Code: -32020, Message: "MCP-Protocol-Version header does not match request _meta"}
-	}
-	if bodyVersion != headerVersion {
-		return &rpcError{Code: -32020, Message: "MCP-Protocol-Version header does not match request _meta"}
-	}
-	if bodyVersion != mcpModernVersion {
-		return &rpcError{Code: -32022, Message: "unsupported protocol version", Data: map[string]any{"supported": []string{mcpModernVersion}, "requested": bodyVersion}}
-	}
-
-	capsRaw, ok := envelope.Meta["io.modelcontextprotocol/clientCapabilities"]
-	if !ok {
-		return &rpcError{Code: -32602, Message: "request _meta is missing clientCapabilities"}
-	}
-	var caps map[string]any
-	if json.Unmarshal(capsRaw, &caps) != nil || caps == nil {
-		return &rpcError{Code: -32602, Message: "request clientCapabilities must be an object"}
-	}
-	return nil
-}
-
-func stampModernResult(result any) any {
-	m, ok := result.(map[string]any)
-	if !ok {
-		return result
-	}
-
-	meta, _ := m["_meta"].(map[string]any)
-	if meta == nil {
-		meta = make(map[string]any)
-	}
-	meta["io.modelcontextprotocol/serverInfo"] = map[string]string{
-		"name":    "en7523ctl",
-		"version": "1",
-	}
-	m["_meta"] = meta
-	return m
-}
-
-func (s *Server) writeRPC(w http.ResponseWriter, status int, response rpcResponse) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(response)
-}
-
-func (s *Server) dispatchMCP(ctx context.Context, req rpcRequest, modern bool) (any, *rpcError) {
-	switch req.Method {
-	case "server/discover":
-		if !modern {
-			return nil, &rpcError{Code: -32601, Message: "method not found"}
-		}
-		return map[string]any{
-			"resultType":        "complete",
-			"supportedVersions": []string{mcpModernVersion},
-			"capabilities":      map[string]any{"tools": map[string]any{}},
-			"instructions":      "Use serial_list_ports first. For incremental UART reads, preserve the cursor returned by serial_read/serial_write_and_read. Cursors are monotonic byte offsets for the daemon lifetime.",
-			"ttlMs":             30000,
-			"cacheScope":        "private",
-		}, nil
-	case "initialize":
-		if modern {
-			return nil, &rpcError{Code: -32601, Message: "initialize is not used by MCP 2026-07-28"}
-		}
-		return map[string]any{
-			"protocolVersion": mcpLegacyVersion,
-			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo":      map[string]string{"name": "en7523ctl", "version": "1"},
-			"instructions":    "Use serial_list_ports first, then serial_read/serial_write_and_read with cursors for deterministic UART interaction.",
-		}, nil
-	case "ping":
-		if modern {
-			return nil, &rpcError{Code: -32601, Message: "method not found"}
-		}
-		return map[string]any{}, nil
-	case "tools/list":
-		result := map[string]any{"tools": s.mcpTools()}
-		if modern {
-			result["resultType"] = "complete"
-			result["ttlMs"] = 30000
-			result["cacheScope"] = "private"
-		}
-		return result, nil
-	case "tools/call":
-		var p struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
-			return nil, &rpcError{Code: -32602, Message: "invalid tool call parameters"}
-		}
-		text, structured, isErr := s.callMCPTool(ctx, p.Name, p.Arguments)
-		result := map[string]any{
-			"content": []map[string]any{{"type": "text", "text": text}},
-			"isError": isErr,
-		}
-		if structured != nil {
-			result["structuredContent"] = structured
-		}
-		if modern {
-			result["resultType"] = "complete"
-		}
-		return result, nil
-	default:
-		return nil, &rpcError{Code: -32601, Message: "method not found"}
-	}
+	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: mcpMaxRequestBytes,
+		PropagateRequestCancellation: true,
+	})
 }
 
 func objectSchema(properties map[string]any, required ...string) map[string]any {
@@ -305,17 +147,6 @@ func mergeSchema(a, b map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
-}
-
-func (s *Server) callMCPTool(ctx context.Context, name string, args map[string]any) (string, any, bool) {
-	result, err := s.runMCPTool(ctx, name, args)
-	if err != nil {
-		payload := map[string]any{"error": err.Error()}
-		b, _ := json.Marshal(payload)
-		return string(b), payload, true
-	}
-	b, _ := json.Marshal(result)
-	return string(b), result, false
 }
 
 func (s *Server) runMCPTool(ctx context.Context, name string, args map[string]any) (map[string]any, error) {

@@ -7,6 +7,8 @@ import (
 	"io"
 	"time"
 
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/modemcmd"
+
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/modem/xmodem"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/modem/ymodem"
 )
@@ -112,6 +114,10 @@ func (p *ManagedPort) XModemSend(ctx context.Context, data []byte, oneK bool, pr
 }
 
 func (l *TransferLease) XModemSend(ctx context.Context, data []byte, oneK bool, progress TransferProgress) error {
+	return l.XModemSendWithCommands(ctx, data, oneK, modemcmd.Commands{}, progress)
+}
+
+func (l *TransferLease) XModemSendWithCommands(ctx context.Context, data []byte, oneK bool, commands modemcmd.Commands, progress TransferProgress) error {
 	rw, err := l.openTransfer(ctx)
 	if err != nil {
 		return err
@@ -119,10 +125,12 @@ func (l *TransferLease) XModemSend(ctx context.Context, data []byte, oneK bool, 
 	defer rw.Close()
 	progress = normalizeProgress(progress)
 	callback := func(state xmodem.Progress) { progress(state.Bytes, state.Total) }
-	if oneK {
-		return xmodem.ModemSend1KWithProgress(rw, data, callback)
-	}
-	return xmodem.ModemSendWithProgress(rw, data, callback)
+	return commands.Run(rw.ctx, rw, func() error {
+		if oneK {
+			return xmodem.ModemSend1KWithProgress(rw, data, callback)
+		}
+		return xmodem.ModemSendWithProgress(rw, data, callback)
+	})
 }
 
 func (p *ManagedPort) XModemReceive(ctx context.Context, progress TransferProgress) ([]byte, error) {
@@ -160,14 +168,20 @@ func (p *ManagedPort) YModemSend(ctx context.Context, data []byte, filename stri
 }
 
 func (l *TransferLease) YModemSend(ctx context.Context, data []byte, filename string, progress TransferProgress) error {
+	return l.YModemSendWithCommands(ctx, data, filename, modemcmd.Commands{}, progress)
+}
+
+func (l *TransferLease) YModemSendWithCommands(ctx context.Context, data []byte, filename string, commands modemcmd.Commands, progress TransferProgress) error {
 	rw, err := l.openTransfer(ctx)
 	if err != nil {
 		return err
 	}
 	defer rw.Close()
 	progress = normalizeProgress(progress)
-	return ymodem.ModemSendWithProgress(rw, data, filename, func(state ymodem.Progress) {
-		progress(state.Bytes, state.Total)
+	return commands.Run(rw.ctx, rw, func() error {
+		return ymodem.ModemSendWithProgress(rw, data, filename, func(state ymodem.Progress) {
+			progress(state.Bytes, state.Total)
+		})
 	})
 }
 

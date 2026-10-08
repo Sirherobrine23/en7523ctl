@@ -149,6 +149,38 @@ en7523ctl ymodem-send en7523 ./bootext.ram
 
 The path after the port name is opened by the **client process**, before the bytes are uploaded to the daemon. Therefore `./bootext.ram`, `../image.bin`, shell-expanded globs, and other relative paths are relative to the client shell's PWD. The daemon never needs the source file to exist in its own filesystem.
 
+Enable shell completion after installing the updated binary:
+
+```sh
+# zsh (~/.zshrc)
+source <(en7523ctl completion zsh)
+
+# bash (~/.bashrc, with bash-completion installed)
+source <(en7523ctl completion bash)
+
+# fish
+en7523ctl completion fish > ~/.config/fish/completions/en7523ctl.fish
+```
+
+The four XMODEM/YMODEM client commands and their aliases complete daemon port names first, then local file paths. `ymodem-receive` completes directories only. Paths are resolved in the client shell's current directory; nested paths and `~/` are supported. Port lookup has a one-second timeout so an unavailable daemon does not stall completion.
+
+Both send commands accept `--pre-send` and `--post-send` to write commands to the UART before and after the transfer. They also work with `serial xmodem-send` and `serial ymodem-send` in direct mode. These are UART commands; they are not executed by the client's shell. A carriage return (`\r`, Enter) is appended unless the command already ends in `\r` or `\n`. `--post-send` runs only after a successful transfer. In daemon mode the commands and transfer share the exclusive UART lock, and the UART reader is opened before `--pre-send` so an immediate handshake is captured. Update and restart the daemon to use these options.
+
+```sh
+en7523ctl xmodem-send en7523 ./firmware.bin \
+  --pre-send "xmdm a1000000 {fileSizeHex}" \
+  --post-send "go a1000000"
+```
+
+Both command templates support the following placeholders. Unknown placeholders are rejected before sending UART bytes.
+
+| Placeholder     | Value                                                      |
+| --------------- | ---------------------------------------------------------- |
+| `{fileSize}`    | Local file size in bytes, decimal                          |
+| `{fileSizeHex}` | Local file size in lowercase hexadecimal, without `0x`     |
+| `{fileName}`    | Local filename without its directory                       |
+| `{remoteName}`  | Name sent in the YMODEM header (local filename for XMODEM) |
+
 Receive commands behave the same way in the opposite direction:
 
 ```sh
@@ -249,19 +281,19 @@ cd "$HOME"
 
 ### Migration configuration
 
-| Field             | Description                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------- |
-| `root_dir`        | Parent directory containing the kernel and OpenWrt trees.                             |
-| `main_kernel`     | Main EN7523 kernel repository directory.                                              |
-| `backport_kernel` | Kernel tree used for migration to the selected OpenWrt kernel version.                |
-| `openwrt`         | OpenWrt source tree directory.                                                        |
-| `patcher_dir`     | Temporary mailbox directory used during migration.                                    |
-| `branch_prefix`   | Base branch prefix, normally `airoha_en7523`.                                         |
+| Field             | Description                                                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root_dir`        | Parent directory containing the kernel and OpenWrt trees.                                                                                                 |
+| `main_kernel`     | Main EN7523 kernel repository directory.                                                                                                                  |
+| `backport_kernel` | Kernel tree used for migration to the selected OpenWrt kernel version.                                                                                    |
+| `openwrt`         | OpenWrt source tree directory.                                                                                                                            |
+| `patcher_dir`     | Temporary mailbox directory used during migration.                                                                                                        |
+| `branch_prefix`   | Base branch prefix, normally `airoha_en7523`.                                                                                                             |
 | `patcher_source`  | `0` imports commits from kernel branches; `1` rebuilds branches from OpenWrt patches. `migrate --from-openwrt` overrides this to `1` for that invocation. |
-| `ignore_generic`  | Skip generic and target OpenWrt patch application.                                    |
-| `push`            | Force-push migrated branches and tags, synchronize, then export patches.              |
-| `rewrite_history` | Run the legacy `git filter-branch` step. Keep disabled unless explicitly required.    |
-| `manual_shell`    | Open `$SHELL` with `FILE_PATCH` set after automatic patch application fails.          |
+| `ignore_generic`  | Skip generic and target OpenWrt patch application.                                                                                                        |
+| `push`            | Force-push migrated branches and tags, synchronize, then export patches.                                                                                  |
+| `rewrite_history` | Run the legacy `git filter-branch` step. Keep disabled unless explicitly required.                                                                        |
+| `manual_shell`    | Open `$SHELL` with `FILE_PATCH` set after automatic patch application fails.                                                                              |
 
 ### Serial port configuration
 
@@ -285,19 +317,23 @@ The daemon-level `unified_global_log_file` field configures the NDJSON global lo
 
 The browser terminal and MCP endpoint share one HTTP listener. They are disabled by the built-in defaults so upgrading an existing installation does not unexpectedly open another TCP port; set `web.enabled`, `web.mcp.enabled`, or use `serve --web --mcp` to enable them. The supplied example/user configuration enables both on localhost.
 
-| Field | Description |
-| --- | --- |
-| `web.enabled` | Serve the browser UART terminal and `/api/...` endpoints. |
-| `web.listen` | HTTP listen address. Defaults to `127.0.0.1:8080`. |
-| `web.token` | Shared Bearer token for web APIs and MCP. Required when the listener is not loopback. |
-| `web.max_upload_bytes` | Maximum browser X/YMODEM send file size. |
-| `web.session_timeout` | Retained for configuration compatibility; shared WebSocket terminals do not hold an idle write lease. |
-| `web.mcp.enabled` | Serve MCP on the same HTTP listener. |
-| `web.mcp.path` | MCP Streamable HTTP path, normally `/mcp`. |
-| `web.mcp.max_read_bytes` | Maximum bytes returned by one MCP serial read/expect operation. |
-| `web.mcp.max_wait` | Maximum long-poll/expect timeout accepted from an MCP client. |
+| Field                    | Description                                                                                           |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `web.enabled`            | Serve the browser UART terminal and `/api/...` endpoints.                                             |
+| `web.listen`             | HTTP listen address. Defaults to `127.0.0.1:8080`.                                                    |
+| `web.token`              | Shared Bearer token for web APIs and MCP. Required when the listener is not loopback.                 |
+| `web.max_upload_bytes`   | Maximum browser X/YMODEM send file size.                                                              |
+| `web.session_timeout`    | Retained for configuration compatibility; shared WebSocket terminals do not hold an idle write lease. |
+| `web.mcp.enabled`        | Serve MCP on the same HTTP listener.                                                                  |
+| `web.mcp.path`           | MCP Streamable HTTP path, normally `/mcp`.                                                            |
+| `web.mcp.max_read_bytes` | Maximum bytes returned by one MCP serial read/expect operation.                                       |
+| `web.mcp.max_wait`       | Maximum long-poll/expect timeout accepted from an MCP client.                                         |
 
 Open `http://127.0.0.1:8080/` for the browser terminal. If `web.token` is set, enter the same token in the page; the terminal reconnects its WebSocket with that token. MCP clients use `http://127.0.0.1:8080/mcp`; when a token is configured, send it as `Authorization: Bearer <token>`.
+
+The HTTP server and stdio bridge use the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) v1.8.0. The SDK handles JSON-RPC, protocol negotiation, request metadata, JSON/SSE responses, cancellation, and tool argument validation. Supported protocol versions are `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`; clients negotiate these through the SDK rather than project-specific version checks. Go 1.25 or newer is required.
+
+The HTTP transport is stateless and returns JSON responses. GET/DELETE on the MCP path return `405 Method Not Allowed`; POST carries the MCP requests. Use an MCP client that sends the standard `Content-Type` and `Accept` headers. Each HTTP request is limited to 8 MiB. For separate watch ownership when using HTTP directly, send a stable `X-En7523ctl-MCP-Client` value of up to 128 characters; the stdio bridge generates one automatically.
 
 For agents that launch a local MCP process instead of connecting to Streamable HTTP directly, use the stdio bridge:
 
@@ -305,7 +341,7 @@ For agents that launch a local MCP process instead of connecting to Streamable H
 en7523ctl mcp --local
 ```
 
-The local process does not open the UART itself. It proxies MCP JSON-RPC over stdio to the already-running daemon, so serial ownership, shared writes, ring-buffer cursors, and the X/YMODEM transfer lock remain centralized. The daemon endpoint is selected with the same `-H` / `EN7523CTL_HOST` and `--token` / `EN7523CTL_TOKEN` options used by the other client commands. `--path` or `EN7523CTL_MCP_PATH` overrides the configured MCP path.
+The local process does not open the UART itself. It runs an SDK MCP server over stdio and forwards tool calls through an SDK Streamable HTTP client to the already-running daemon, so serial ownership, shared writes, ring-buffer cursors, and the X/YMODEM transfer lock remain centralized. The daemon endpoint is selected with the same `-H` / `EN7523CTL_HOST` and `--token` / `EN7523CTL_TOKEN` options used by the other client commands. `--path` or `EN7523CTL_MCP_PATH` overrides the configured MCP path.
 
 A typical agent configuration is:
 
@@ -316,7 +352,7 @@ A typical agent configuration is:
 }
 ```
 
-`stdout` is reserved for newline-delimited JSON-RPC messages; bridge diagnostics go to `stderr`. The daemon must have its MCP HTTP endpoint enabled (`web.mcp.enabled` or `serve --mcp`).
+`stdout` is reserved for newline-delimited JSON-RPC messages; bridge diagnostics go to `stderr`. The bridge connects to the daemon and loads its tool catalog before serving stdio; the daemon must have its MCP HTTP endpoint enabled (`web.mcp.enabled` or `serve --mcp`). `--max-message-bytes` limits inbound and outbound stdio frames (8 MiB by default). Local-file transfer contents use the existing streaming HTTP API rather than being embedded in JSON-RPC messages.
 
 The MCP server exposes most of the daemon-side bench controls:
 
@@ -345,7 +381,7 @@ For asynchronous prompt detection, create a watch such as:
 }
 ```
 
-When `mcp --local` owns that watch, a match is emitted on stdio as the custom JSON-RPC notification `notifications/en7523ctl/serial_match`; the notification parameters include the watch/event IDs, matching UART data, cursor, and timestamp. Direct stateless HTTP MCP clients can use `serial_watch_poll` as the reliable fallback because the basic POST endpoint itself is not a persistent server-push channel. `serial_expect` remains the simpler synchronous choice when the agent can block one tool call until a prompt appears.
+When `mcp --local` owns that watch, a match is emitted on stdio as the custom JSON-RPC notification `notifications/en7523ctl/serial_match`; the notification parameters include the watch/event IDs, matching UART data, cursor, and timestamp. Direct stateless HTTP MCP clients can use `serial_watch_poll` as the reliable fallback because the stateless MCP endpoint is not a persistent server-push channel. The bridge sends the custom notification through the SDK connection, which serializes it with tool responses; its event polling stops when the stdio session ends. `serial_expect` remains the simpler synchronous choice when the agent can block one tool call until a prompt appears.
 
 ### TFTP configuration
 
@@ -356,25 +392,25 @@ daemon does not have, the reason is logged and the serial collector keeps
 running. Set `"enabled": true` or use `serve --tftp` to make that failure stop
 the daemon instead. The standalone `tftp` command always runs it.
 
-| Field              | Description                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------- |
+| Field              | Description                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------- |
 | `enabled`          | Omit it to start with the daemon. `false` keeps it off, `true` makes a startup failure fatal. |
-| `engine`           | `builtin` (default) or `pin` for `github.com/pin/tftp/v3`.                                   |
-| `listen`           | UDP listen address. Port 69 requires extra privileges, see below.                           |
-| `root`             | Directory served to clients and base for relative paths in this section.                    |
-| `upload_dir`       | Directory that receives write requests. Relative paths resolve inside `root`.               |
-| `search_dirs`      | Extra directories to look files up in, for example an OpenWrt `bin/targets` tree.           |
-| `recursive_lookup` | Search subdirectories when the exact path is missing. Enabled unless set to `false`.         |
-| `max_lookup_depth` | How deep a recursive lookup descends. Defaults to `8`.                                      |
-| `writable`         | Accept write requests. Disabled by default.                                                 |
-| `allow_overwrite`  | Let an upload replace an existing file.                                                     |
-| `create_dirs`      | Create the served directories and any missing upload subdirectory.                          |
-| `max_file_size`    | Reject uploads larger than this many bytes. `0` disables the limit.                         |
-| `block_size`       | Largest `blksize` accepted during option negotiation. Defaults to `1428`.                   |
-| `timeout`          | Retransmission timeout, for example `2s`.                                                   |
-| `retries`          | Retransmissions before a transfer is aborted.                                               |
-| `single_port`      | Serve every transfer from the listening port. `pin` engine only.                            |
-| `anticipate`       | Packets sent before waiting for an ACK. `pin` engine only, experimental.                    |
+| `engine`           | `builtin` (default) or `pin` for `github.com/pin/tftp/v3`.                                    |
+| `listen`           | UDP listen address. Port 69 requires extra privileges, see below.                             |
+| `root`             | Directory served to clients and base for relative paths in this section.                      |
+| `upload_dir`       | Directory that receives write requests. Relative paths resolve inside `root`.                 |
+| `search_dirs`      | Extra directories to look files up in, for example an OpenWrt `bin/targets` tree.             |
+| `recursive_lookup` | Search subdirectories when the exact path is missing. Enabled unless set to `false`.          |
+| `max_lookup_depth` | How deep a recursive lookup descends. Defaults to `8`.                                        |
+| `writable`         | Accept write requests. Disabled by default.                                                   |
+| `allow_overwrite`  | Let an upload replace an existing file.                                                       |
+| `create_dirs`      | Create the served directories and any missing upload subdirectory.                            |
+| `max_file_size`    | Reject uploads larger than this many bytes. `0` disables the limit.                           |
+| `block_size`       | Largest `blksize` accepted during option negotiation. Defaults to `1428`.                     |
+| `timeout`          | Retransmission timeout, for example `2s`.                                                     |
+| `retries`          | Retransmissions before a transfer is aborted.                                                 |
+| `single_port`      | Serve every transfer from the listening port. `pin` engine only.                              |
+| `anticipate`       | Packets sent before waiting for an ACK. `pin` engine only, experimental.                      |
 
 ## TFTP server
 
@@ -439,13 +475,13 @@ data arrives.
 
 ### Engines
 
-| | `builtin` | `pin` |
-| --- | --- | --- |
-| Dependencies | none | `github.com/pin/tftp/v3` |
-| Options | `blksize`, `timeout`, `tsize` | `blksize`, `tsize` |
-| Block size | as configured | clamped to the interface MTU |
-| Single-port mode | no | `single_port` |
-| Send-ahead window | no | `anticipate` |
+|                   | `builtin`                     | `pin`                        |
+| ----------------- | ----------------------------- | ---------------------------- |
+| Dependencies      | none                          | `github.com/pin/tftp/v3`     |
+| Options           | `blksize`, `timeout`, `tsize` | `blksize`, `tsize`           |
+| Block size        | as configured                 | clamped to the interface MTU |
+| Single-port mode  | no                            | `single_port`                |
+| Send-ahead window | no                            | `anticipate`                 |
 
 Both engines share the file lookup, the upload directory, the size limit, and
 the transfer reporting on the SSH console. `builtin` is the default and is the
@@ -471,7 +507,7 @@ en7523ctl tftp --listen 0.0.0.0:6969
 sudo nft add rule inet nat prerouting udp dport 69 redirect to :6969
 ```
 
-A systemd *user* service cannot bind below port 1024 at all, so use the high
+A systemd _user_ service cannot bind below port 1024 at all, so use the high
 port there. The system unit in `systemd/` requests
 `AmbientCapabilities=CAP_NET_BIND_SERVICE` instead.
 
@@ -479,19 +515,19 @@ port there. The system unit in `systemd/` requests
 
 `daemon.ports[].log_file` and `daemon.ports[].global_log_file` support these placeholders:
 
-| Placeholder | Value                                                                  |
-| ----------- | ---------------------------------------------------------------------- |
-| `{yyyy}`    | Four-digit year.                                                       |
-| `{yy}`      | Two-digit year.                                                        |
-| `{MM}`      | Month, `01` through `12`.                                              |
-| `{dd}`      | Day of month.                                                          |
-| `{hh}`      | Hour in 24-hour format.                                                |
-| `{mm}`      | Minute.                                                                |
-| `{ss}`      | Second.                                                                |
-| `{unix}`    | Unix timestamp.                                                        |
-| `{name}`    | Logical port name.                                                     |
-| `{device}`  | Physical TTY basename, for example `ttyUSB0`.                         |
-| `{baud}`    | Configured baud rate.                                                  |
+| Placeholder | Value                                         |
+| ----------- | --------------------------------------------- |
+| `{yyyy}`    | Four-digit year.                              |
+| `{yy}`      | Two-digit year.                               |
+| `{MM}`      | Month, `01` through `12`.                     |
+| `{dd}`      | Day of month.                                 |
+| `{hh}`      | Hour in 24-hour format.                       |
+| `{mm}`      | Minute.                                       |
+| `{ss}`      | Second.                                       |
+| `{unix}`    | Unix timestamp.                               |
+| `{name}`    | Logical port name.                            |
+| `{device}`  | Physical TTY basename, for example `ttyUSB0`. |
+| `{baud}`    | Configured baud rate.                         |
 
 `daemon.unified_global_log_file` supports the time placeholders only: `{yyyy}`, `{yy}`, `{MM}`, `{dd}`, `{hh}`, `{mm}`, `{ss}`, and `{unix}`.
 

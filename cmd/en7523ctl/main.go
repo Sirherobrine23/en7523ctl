@@ -28,10 +28,9 @@ import (
 )
 
 var app = &cli.Command{
-	Name:           "en7523ctl",
-	DefaultCommand: "migrate",
-	Description:    "tools to manager UART logs and patcher migrations",
-	Usage:          "run ssh with serve or migrate patcher with main/migrate",
+	Name:        "en7523ctl",
+	Description: "tools to manager UART logs and patcher migrations",
+	Usage:       "run ssh with serve or migrate patcher with main/migrate",
 
 	EnableShellCompletion: true,
 	ShellComplete:         cli.DefaultRootCommandComplete,

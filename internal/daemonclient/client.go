@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/term"
 
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/modemcmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
 )
 
@@ -142,6 +143,12 @@ func (c *Client) Ports(ctx context.Context) ([]seriald.PortStatus, error) {
 // SendFile uploads a local file to the daemon and then follows the daemon's
 // serial transfer progress stream. protocol is "xmodem" or "ymodem".
 func (c *Client) SendFile(ctx context.Context, port, filename, protocol, remoteName string, oneK bool, progress func(done, total int64)) error {
+	return c.SendFileWithCommands(ctx, port, filename, protocol, remoteName, oneK, modemcmd.Commands{}, progress)
+}
+
+// SendFileWithCommands expands local-file templates and sends UART commands
+// inside the daemon's exclusive transfer session.
+func (c *Client) SendFileWithCommands(ctx context.Context, port, filename, protocol, remoteName string, oneK bool, commands modemcmd.Commands, progress func(done, total int64)) error {
 	file, err := os.Open(filename)
 	if err != nil {
 		return err
@@ -155,6 +162,18 @@ func (c *Client) SendFile(ctx context.Context, port, filename, protocol, remoteN
 		name = filepath.Base(filename)
 	}
 	query.Set("filename", name)
+	if commands.PreSend != "" || commands.PostSend != "" {
+		st, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		commands, err = commands.Expand(filename, name, st.Size())
+		if err != nil {
+			return err
+		}
+		query.Set("pre_send", commands.PreSend)
+		query.Set("post_send", commands.PostSend)
+	}
 	if oneK {
 		query.Set("one_k", "1")
 	}

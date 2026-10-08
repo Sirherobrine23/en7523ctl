@@ -11,6 +11,7 @@ import (
 
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/cmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/modemcmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/progressbar"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/modem/xmodem"
@@ -27,6 +28,8 @@ func serialCommand() *cli.Command {
 				Usage:     "send a file with XMODEM",
 				ArgsUsage: "<port> <file>",
 				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "pre-send", Usage: "UART command before sending; supports {fileSize}, {fileSizeHex}, {fileName}, {remoteName}; appends Enter"},
+					&cli.StringFlag{Name: "post-send", Usage: "UART command after successful sending; supports the same placeholders as --pre-send; appends Enter"},
 					&cli.BoolFlag{
 						Name:  "1k",
 						Usage: "use 1024-byte XMODEM-1K packets",
@@ -36,7 +39,7 @@ func serialCommand() *cli.Command {
 					if c.Args().Len() != 2 {
 						return errors.New("usage: serial xmodem-send <port> <file>")
 					}
-					return directXModemSend(ctx, c.Args().Get(0), c.Args().Get(1), c.Bool("1k"))
+					return directXModemSend(ctx, c.Args().Get(0), c.Args().Get(1), c.Bool("1k"), modemSendCommands(c))
 				},
 			},
 			{
@@ -54,6 +57,10 @@ func serialCommand() *cli.Command {
 				Name:      "ymodem-send",
 				Usage:     "send a file with YMODEM",
 				ArgsUsage: "<port> <file> [remote-name]",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "pre-send", Usage: "UART command before sending; supports {fileSize}, {fileSizeHex}, {fileName}, {remoteName}; appends Enter"},
+					&cli.StringFlag{Name: "post-send", Usage: "UART command after successful sending; supports the same placeholders as --pre-send; appends Enter"},
+				},
 				Action: func(ctx context.Context, c *cli.Command) error {
 					if c.Args().Len() < 2 || c.Args().Len() > 3 {
 						return errors.New("usage: serial ymodem-send <port> <file> [remote-name]")
@@ -62,7 +69,7 @@ func serialCommand() *cli.Command {
 					if c.Args().Len() == 3 {
 						name = c.Args().Get(2)
 					}
-					return directYModemSend(ctx, c.Args().Get(0), c.Args().Get(1), name)
+					return directYModemSend(ctx, c.Args().Get(0), c.Args().Get(1), name, modemSendCommands(c))
 				},
 			},
 			{
@@ -96,12 +103,16 @@ func directSerialPort(ctx context.Context, name string) (config.SerialPort, erro
 	return config.SerialPort{}, fmt.Errorf("unknown serial port %q", name)
 }
 
-func directXModemSend(ctx context.Context, portName, path string, oneK bool) error {
+func directXModemSend(ctx context.Context, portName, path string, oneK bool, commands modemcmd.Commands) error {
 	portCfg, err := directSerialPort(ctx, portName)
 	if err != nil {
 		return err
 	}
 	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	commands, err = commands.Expand(path, filepath.Base(path), int64(len(data)))
 	if err != nil {
 		return err
 	}
@@ -113,11 +124,12 @@ func directXModemSend(ctx context.Context, portName, path string, oneK bool) err
 
 	bar := progressbar.New(os.Stderr, "XMODEM send", int64(len(data)))
 	callback := func(state xmodem.Progress) { bar.Update(state.Bytes, state.Total) }
-	if oneK {
-		err = xmodem.ModemSend1KWithProgress(port, data, callback)
-	} else {
-		err = xmodem.ModemSendWithProgress(port, data, callback)
-	}
+	err = commands.Run(ctx, port, func() error {
+		if oneK {
+			return xmodem.ModemSend1KWithProgress(port, data, callback)
+		}
+		return xmodem.ModemSendWithProgress(port, data, callback)
+	})
 	if err != nil {
 		bar.Abort("failed")
 		return err
@@ -154,12 +166,16 @@ func directXModemReceive(ctx context.Context, portName, path string) error {
 	return nil
 }
 
-func directYModemSend(ctx context.Context, portName, path, name string) error {
+func directYModemSend(ctx context.Context, portName, path, name string, commands modemcmd.Commands) error {
 	portCfg, err := directSerialPort(ctx, portName)
 	if err != nil {
 		return err
 	}
 	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	commands, err = commands.Expand(path, name, int64(len(data)))
 	if err != nil {
 		return err
 	}
@@ -170,8 +186,10 @@ func directYModemSend(ctx context.Context, portName, path, name string) error {
 	defer port.Close()
 
 	bar := progressbar.New(os.Stderr, "YMODEM send", int64(len(data)))
-	if err := ymodem.ModemSendWithProgress(port, data, name, func(state ymodem.Progress) {
-		bar.Update(state.Bytes, state.Total)
+	if err := commands.Run(ctx, port, func() error {
+		return ymodem.ModemSendWithProgress(port, data, name, func(state ymodem.Progress) {
+			bar.Update(state.Bytes, state.Total)
+		})
 	}); err != nil {
 		bar.Abort("failed")
 		return err
