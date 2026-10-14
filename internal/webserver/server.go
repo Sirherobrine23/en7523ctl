@@ -19,16 +19,12 @@ import (
 
 	"github.com/coder/websocket"
 
-	_ "embed"
-
+	rootfs "sirherobrine23.com.br/airoha_en7523/en7523ctl"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/modemcmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/tftpd"
 )
-
-//go:embed web/index.html
-var indexHTML []byte
 
 type Server struct {
 	cfg  config.WebConfig
@@ -100,13 +96,14 @@ func (s *Server) AttachTFTP(server *tftpd.Server) { s.tftp = server }
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
 	if s.cfg.Enabled {
-		mux.HandleFunc("GET /{$}", s.serveIndex)
 		mux.HandleFunc("GET /api/ports", s.auth(s.handlePorts))
 		mux.HandleFunc("GET /api/ports/{name}/ws", s.auth(s.handleWebSocket))
 		mux.HandleFunc("GET /api/ports/{name}/read", s.auth(s.handleRead))
 		mux.HandleFunc("POST /api/ports/{name}/write", s.auth(s.handleWrite))
 		mux.HandleFunc("POST /api/ports/{name}/transfer/send", s.auth(s.handleTransferSend))
 		mux.HandleFunc("POST /api/ports/{name}/transfer/receive", s.auth(s.handleTransferReceive))
+		mux.Handle("GET /src/node_modules/", http.StripPrefix("/src/node_modules", http.FileServerFS(rootfs.NodeModules)))
+		mux.Handle("/", http.FileServerFS(rootfs.StaticFolder))
 	}
 	if s.cfg.MCP.Enabled {
 		mux.HandleFunc(s.cfg.MCP.Path, s.auth(s.newMCPHandler().ServeHTTP))
@@ -136,16 +133,6 @@ func (s *Server) Serve(ctx context.Context) error {
 		return nil
 	}
 	return err
-}
-
-func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(indexHTML)
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {

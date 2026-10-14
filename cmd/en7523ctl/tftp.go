@@ -15,101 +15,99 @@ import (
 // tftpCommand runs only the TFTP server. Values come from the `tftp` section of
 // the configuration file and every one of them can be overridden on the command
 // line, which is convenient during a recovery session.
-func tftpCommand() *cli.Command {
-	return &cli.Command{
-		Name:  "tftp",
-		Usage: "run the TFTP server that sends and receives device images",
-		Flags: []cli.Flag{
-			&cli.StringFlag{
-				Name:    "listen",
-				Aliases: []string{"l"},
-				Usage:   "UDP listen address, for example 0.0.0.0:69",
-			},
-			&cli.StringFlag{
-				Name:    "root",
-				Aliases: []string{"r"},
-				Usage:   "directory served to clients",
-			},
-			&cli.StringFlag{
-				Name:    "upload-dir",
-				Aliases: []string{"u"},
-				Usage:   "directory that receives write requests, relative to the root when not absolute",
-			},
-			&cli.StringSliceFlag{
-				Name:  "search-dir",
-				Usage: "extra directory to look files up in, may be repeated",
-			},
-			&cli.BoolFlag{
-				Name:  "recursive",
-				Usage: "look a requested file up in subdirectories (default)",
-			},
-			&cli.BoolFlag{
-				Name:  "no-recursive",
-				Usage: "serve only the exact path sent by the client",
-			},
-			&cli.IntFlag{
-				Name:  "max-depth",
-				Usage: "how deep a recursive lookup descends",
-			},
-			&cli.StringFlag{
-				Name:  "engine",
-				Usage: "protocol implementation: builtin or pin",
-			},
-			&cli.BoolFlag{
-				Name:  "single-port",
-				Usage: "serve every transfer from the listening port (pin engine only)",
-			},
-			&cli.IntFlag{
-				Name:  "anticipate",
-				Usage: "packets sent before waiting for an ACK, speeds up slow links (pin engine only)",
-			},
-			&cli.BoolFlag{
-				Name:    "writable",
-				Aliases: []string{"w"},
-				Usage:   "accept write requests, so a device can upload files",
-			},
-			&cli.BoolFlag{
-				Name:  "read-only",
-				Usage: "reject write requests even when the configuration allows them",
-			},
-			&cli.BoolFlag{
-				Name:  "allow-overwrite",
-				Usage: "let a write request replace an existing file",
-			},
-			&cli.BoolFlag{
-				Name:  "create-dirs",
-				Usage: "create the root and any missing upload directory",
-			},
-			&cli.IntFlag{
-				Name:  "block-size",
-				Usage: "largest blksize accepted during option negotiation",
-			},
-			&cli.DurationFlag{
-				Name:  "timeout",
-				Usage: "retransmission timeout, for example 2s",
-			},
-			&cli.IntFlag{
-				Name:  "retries",
-				Usage: "retransmissions before a transfer is aborted",
-			},
-			&cli.Int64Flag{
-				Name:  "max-file-size",
-				Usage: "reject uploads larger than this many bytes, 0 disables the limit",
-			},
+var tftpCmd = &cli.Command{
+	Name:  "tftp",
+	Usage: "run the TFTP server that sends and receives device images",
+	Flags: []cli.Flag{
+		&cli.StringFlag{
+			Name:    "listen",
+			Aliases: []string{"l"},
+			Usage:   "UDP listen address, for example 0.0.0.0:69",
 		},
-		Action: func(ctx context.Context, c *cli.Command) error {
-			cfg, ok := ctx.Value(cmd.ConfigCtx).(config.Config)
-			if !ok {
-				return fmt.Errorf("config not loaded")
-			}
-			tftpCfg := applyTFTPFlags(cfg.TFTP, c)
-			server, err := tftpd.New(tftpCfg)
-			if err != nil {
-				return err
-			}
-			return server.ListenAndServe(ctx)
+		&cli.StringFlag{
+			Name:    "root",
+			Aliases: []string{"r"},
+			Usage:   "directory served to clients",
 		},
-	}
+		&cli.StringFlag{
+			Name:    "upload-dir",
+			Aliases: []string{"u"},
+			Usage:   "directory that receives write requests, relative to the root when not absolute",
+		},
+		&cli.StringSliceFlag{
+			Name:  "search-dir",
+			Usage: "extra directory to look files up in, may be repeated",
+		},
+		&cli.BoolFlag{
+			Name:  "recursive",
+			Usage: "look a requested file up in subdirectories (default)",
+		},
+		&cli.BoolFlag{
+			Name:  "no-recursive",
+			Usage: "serve only the exact path sent by the client",
+		},
+		&cli.IntFlag{
+			Name:  "max-depth",
+			Usage: "how deep a recursive lookup descends",
+		},
+		&cli.StringFlag{
+			Name:  "engine",
+			Usage: "protocol implementation: builtin or pin",
+		},
+		&cli.BoolFlag{
+			Name:  "single-port",
+			Usage: "serve every transfer from the listening port (pin engine only)",
+		},
+		&cli.IntFlag{
+			Name:  "anticipate",
+			Usage: "packets sent before waiting for an ACK, speeds up slow links (pin engine only)",
+		},
+		&cli.BoolFlag{
+			Name:    "writable",
+			Aliases: []string{"w"},
+			Usage:   "accept write requests, so a device can upload files",
+		},
+		&cli.BoolFlag{
+			Name:  "read-only",
+			Usage: "reject write requests even when the configuration allows them",
+		},
+		&cli.BoolFlag{
+			Name:  "allow-overwrite",
+			Usage: "let a write request replace an existing file",
+		},
+		&cli.BoolFlag{
+			Name:  "create-dirs",
+			Usage: "create the root and any missing upload directory",
+		},
+		&cli.IntFlag{
+			Name:  "block-size",
+			Usage: "largest blksize accepted during option negotiation",
+		},
+		&cli.DurationFlag{
+			Name:  "timeout",
+			Usage: "retransmission timeout, for example 2s",
+		},
+		&cli.IntFlag{
+			Name:  "retries",
+			Usage: "retransmissions before a transfer is aborted",
+		},
+		&cli.Int64Flag{
+			Name:  "max-file-size",
+			Usage: "reject uploads larger than this many bytes, 0 disables the limit",
+		},
+	},
+	Action: func(ctx context.Context, c *cli.Command) error {
+		cfg, ok := ctx.Value(cmd.ConfigCtx).(config.Config)
+		if !ok {
+			return fmt.Errorf("config not loaded")
+		}
+		tftpCfg := applyTFTPFlags(cfg.TFTP, c)
+		server, err := tftpd.New(tftpCfg)
+		if err != nil {
+			return err
+		}
+		return server.ListenAndServe(ctx)
+	},
 }
 
 func applyTFTPFlags(tftpCfg config.TFTPConfig, c *cli.Command) config.TFTPConfig {

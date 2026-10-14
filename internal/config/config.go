@@ -153,9 +153,9 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(d.String())
 }
 
-func Default() Config {
+func Default() *Config {
 	cwd, _ := os.Getwd()
-	return Config{
+	return &Config{
 		Migration: MigrationConfig{
 			RootDir:                  cwd,
 			KernelRepository:         "https://sirherobrine23.com.br/airoha_en7523/kernel.git",
@@ -202,17 +202,17 @@ func Default() Config {
 	}
 }
 
-func Load(path string) (Config, error) {
+func Load(path string) (*Config, error) {
 	cfg := Default()
 	if path == "" {
 		return cfg, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, err
+		return nil, err
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return Config{}, fmt.Errorf("decode %s: %w", path, err)
+		return nil, fmt.Errorf("decode %s: %w", path, err)
 	}
 	cfg.Normalize()
 	return cfg, nil

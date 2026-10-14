@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>en7523ctl serial console</title>
+    <link rel="stylesheet" href="./src/node_modules/@xterm/xterm/css/xterm.css" />
+    <link rel="stylesheet" href="./css/index.css" />
+    <script src="./src/node_modules/@xterm/xterm/lib/xterm.js"></script>
+    <script src="./src/node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  </head>
+  <body>
+    <div class="top">
+      <select id="port"></select>
+      <button id="refresh">Refresh</button>
+      <span id="status" class="status grow">loading…</span>
+      <input
+        id="token"
+        type="password"
+        placeholder="Bearer token"
+        autocomplete="off"
+      />
+    </div>
+    <div class="layout">
+      <div class="termwrap">
+        <div
+          id="term"
+          class="term"
+          title="Click here for raw keyboard input"
+        ></div>
+        <div class="inputline">
+          <textarea
+            id="input"
+            placeholder="Type text here. Ctrl+Enter sends exactly; Send line appends the selected line ending."
+          ></textarea
+          ><button id="send">Send line</button>
+        </div>
+      </div>
+      <aside class="panel">
+        <div class="group">
+          <h3>Shared console</h3>
+          <button id="clear">Clear terminal</button>
+          <label
+            ><input id="rawKeys" type="checkbox" style="width: auto" checked />
+            raw keyboard when terminal is focused</label
+          >
+          <label>Send-line ending</label
+          ><select id="lineEnding">
+            <option value="crlf" selected>CRLF</option>
+            <option value="lf">LF</option>
+            <option value="cr">CR</option>
+            <option value="none">none</option>
+          </select>
+          <div class="small">
+            All browser/SSH/MCP sessions may write concurrently. Only an active
+            XMODEM/YMODEM transfer locks UART TX.
+          </div>
+        </div>
+        <div class="group">
+          <h3>Send file</h3>
+          <input id="sendFile" type="file" />
+          <div class="row">
+            <select id="sendProto">
+              <option value="xmodem">XMODEM</option>
+              <option value="ymodem">YMODEM</option></select
+            ><select id="xmode">
+              <option value="0">128-byte</option>
+              <option value="1">1K</option>
+            </select>
+          </div>
+          <input id="remoteName" placeholder="YMODEM remote name (optional)" />
+          <button id="sendFileBtn">Send</button>
+          <div class="progress"><div id="sendProgress"></div></div>
+          <div id="sendState" class="small"></div>
+        </div>
+        <div class="group">
+          <h3>Receive file</h3>
+          <select id="recvProto">
+            <option value="xmodem">XMODEM</option>
+            <option value="ymodem">YMODEM</option>
+          </select>
+          <button id="recvBtn">Receive</button>
+          <div id="recvState" class="small"></div>
+        </div>
+        <div class="group">
+          <h3>MCP</h3>
+          <div class="small">
+            Endpoint: <code>/mcp</code><br />Interactive writes are shared and
+            fail with transfer-busy only while XMODEM/YMODEM owns the UART.
+          </div>
+        </div>
+      </aside>
+    </div>
+    <script src="./js/index.js"></script>
+  </body>
+</html>

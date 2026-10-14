@@ -18,73 +18,71 @@ import (
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/modem/ymodem"
 )
 
-func serialCommand() *cli.Command {
-	return &cli.Command{
-		Name:  "serial",
-		Usage: "run direct serial file transfers",
-		Commands: []*cli.Command{
-			{
-				Name:      "xmodem-send",
-				Usage:     "send a file with XMODEM",
-				ArgsUsage: "<port> <file>",
-				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "pre-send", Usage: "UART command before sending; supports {fileSize}, {fileSizeHex}, {fileName}, {remoteName}; appends Enter"},
-					&cli.StringFlag{Name: "post-send", Usage: "UART command after successful sending; supports the same placeholders as --pre-send; appends Enter"},
-					&cli.BoolFlag{
-						Name:  "1k",
-						Usage: "use 1024-byte XMODEM-1K packets",
-					},
-				},
-				Action: func(ctx context.Context, c *cli.Command) error {
-					if c.Args().Len() != 2 {
-						return errors.New("usage: serial xmodem-send <port> <file>")
-					}
-					return directXModemSend(ctx, c.Args().Get(0), c.Args().Get(1), c.Bool("1k"), modemSendCommands(c))
+var serialCmd = &cli.Command{
+	Name:  "serial",
+	Usage: "run direct serial file transfers",
+	Commands: []*cli.Command{
+		{
+			Name:      "xmodem-send",
+			Usage:     "send a file with XMODEM",
+			ArgsUsage: "<port> <file>",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "pre-send", Usage: "UART command before sending; supports {fileSize}, {fileSizeHex}, {fileName}, {remoteName}; appends Enter"},
+				&cli.StringFlag{Name: "post-send", Usage: "UART command after successful sending; supports the same placeholders as --pre-send; appends Enter"},
+				&cli.BoolFlag{
+					Name:  "1k",
+					Usage: "use 1024-byte XMODEM-1K packets",
 				},
 			},
-			{
-				Name:      "xmodem-receive",
-				Usage:     "receive a file with XMODEM",
-				ArgsUsage: "<port> <file>",
-				Action: func(ctx context.Context, c *cli.Command) error {
-					if c.Args().Len() != 2 {
-						return errors.New("usage: serial xmodem-receive <port> <file>")
-					}
-					return directXModemReceive(ctx, c.Args().Get(0), c.Args().Get(1))
-				},
-			},
-			{
-				Name:      "ymodem-send",
-				Usage:     "send a file with YMODEM",
-				ArgsUsage: "<port> <file> [remote-name]",
-				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "pre-send", Usage: "UART command before sending; supports {fileSize}, {fileSizeHex}, {fileName}, {remoteName}; appends Enter"},
-					&cli.StringFlag{Name: "post-send", Usage: "UART command after successful sending; supports the same placeholders as --pre-send; appends Enter"},
-				},
-				Action: func(ctx context.Context, c *cli.Command) error {
-					if c.Args().Len() < 2 || c.Args().Len() > 3 {
-						return errors.New("usage: serial ymodem-send <port> <file> [remote-name]")
-					}
-					name := filepath.Base(c.Args().Get(1))
-					if c.Args().Len() == 3 {
-						name = c.Args().Get(2)
-					}
-					return directYModemSend(ctx, c.Args().Get(0), c.Args().Get(1), name, modemSendCommands(c))
-				},
-			},
-			{
-				Name:      "ymodem-receive",
-				Usage:     "receive a file with YMODEM",
-				ArgsUsage: "<port> <dir>",
-				Action: func(ctx context.Context, c *cli.Command) error {
-					if c.Args().Len() != 2 {
-						return errors.New("usage: serial ymodem-receive <port> <dir>")
-					}
-					return directYModemReceive(ctx, c.Args().Get(0), c.Args().Get(1))
-				},
+			Action: func(ctx context.Context, c *cli.Command) error {
+				if c.Args().Len() != 2 {
+					return errors.New("usage: serial xmodem-send <port> <file>")
+				}
+				return directXModemSend(ctx, c.Args().Get(0), c.Args().Get(1), c.Bool("1k"), modemSendCommands(c))
 			},
 		},
-	}
+		{
+			Name:      "xmodem-receive",
+			Usage:     "receive a file with XMODEM",
+			ArgsUsage: "<port> <file>",
+			Action: func(ctx context.Context, c *cli.Command) error {
+				if c.Args().Len() != 2 {
+					return errors.New("usage: serial xmodem-receive <port> <file>")
+				}
+				return directXModemReceive(ctx, c.Args().Get(0), c.Args().Get(1))
+			},
+		},
+		{
+			Name:      "ymodem-send",
+			Usage:     "send a file with YMODEM",
+			ArgsUsage: "<port> <file> [remote-name]",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "pre-send", Usage: "UART command before sending; supports {fileSize}, {fileSizeHex}, {fileName}, {remoteName}; appends Enter"},
+				&cli.StringFlag{Name: "post-send", Usage: "UART command after successful sending; supports the same placeholders as --pre-send; appends Enter"},
+			},
+			Action: func(ctx context.Context, c *cli.Command) error {
+				if c.Args().Len() < 2 || c.Args().Len() > 3 {
+					return errors.New("usage: serial ymodem-send <port> <file> [remote-name]")
+				}
+				name := filepath.Base(c.Args().Get(1))
+				if c.Args().Len() == 3 {
+					name = c.Args().Get(2)
+				}
+				return directYModemSend(ctx, c.Args().Get(0), c.Args().Get(1), name, modemSendCommands(c))
+			},
+		},
+		{
+			Name:      "ymodem-receive",
+			Usage:     "receive a file with YMODEM",
+			ArgsUsage: "<port> <dir>",
+			Action: func(ctx context.Context, c *cli.Command) error {
+				if c.Args().Len() != 2 {
+					return errors.New("usage: serial ymodem-receive <port> <dir>")
+				}
+				return directYModemReceive(ctx, c.Args().Get(0), c.Args().Get(1))
+			},
+		},
+	},
 }
 
 func directSerialPort(ctx context.Context, name string) (config.SerialPort, error) {

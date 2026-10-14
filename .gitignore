@@ -4,3 +4,6 @@ data/
 
 # bin
 /en7523ctl
+
+# NodeJS
+node_modules/

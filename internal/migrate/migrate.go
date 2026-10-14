@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -325,11 +326,9 @@ func (m *Manager) Export(ctx context.Context, kernel, output string) error {
 
 func exportBranches(branches []string, base string) []string {
 	all := base + "_all"
-	for _, branch := range branches {
-		if branch == all {
-			fmt.Printf("Found %s; exporting only %s..%s\n", all, base, all)
-			return []string{all}
-		}
+	if slices.Contains(branches, all) {
+		fmt.Printf("Found %s; exporting only %s..%s\n", all, base, all)
+		return []string{all}
 	}
 	return branches
 }
