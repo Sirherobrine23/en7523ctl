@@ -35,11 +35,22 @@ func TestWebAndMCPRouting(t *testing.T) {
 			checks := []routeCheck{{http.MethodGet, "/unknown", http.StatusNotFound}}
 			if tc.web {
 				checks = append(checks, routeCheck{http.MethodGet, "/", http.StatusOK})
+				checks = append(checks, routeCheck{http.MethodHead, "/", http.StatusOK})
+				for _, asset := range []string{
+					"/css/index.css",
+					"/js/index.js",
+					"/src/node_modules/@xterm/xterm/css/xterm.css",
+					"/src/node_modules/@xterm/xterm/lib/xterm.js",
+					"/src/node_modules/@xterm/addon-fit/lib/addon-fit.js",
+				} {
+					checks = append(checks, routeCheck{http.MethodGet, asset, http.StatusOK})
+				}
 				checks = append(checks, routeCheck{http.MethodGet, "/api/ports", http.StatusOK})
 			}
 			if tc.mcp {
 				checks = append(checks, routeCheck{http.MethodGet, tc.path, http.StatusMethodNotAllowed})
 				checks = append(checks, routeCheck{http.MethodDelete, tc.path, http.StatusMethodNotAllowed})
+				checks = append(checks, routeCheck{http.MethodPost, tc.path, http.StatusUnsupportedMediaType})
 			}
 			for _, check := range checks {
 				rr := httptest.NewRecorder()

@@ -8,7 +8,6 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/cmd"
-	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/mcpstdio"
 )
 
@@ -42,7 +41,7 @@ var mcpCmd = &cli.Command{
 		}
 		path := c.String("path")
 		if path == "" {
-			if cfg, ok := ctx.Value(cmd.ConfigCtx).(config.Config); ok {
+			if cfg, ok := cmd.ConfigConfig(ctx); ok {
 				path = cfg.Web.MCP.Path
 			}
 		}

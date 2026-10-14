@@ -95,6 +95,10 @@ func (s *Server) AttachTFTP(server *tftpd.Server) { s.tftp = server }
 
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
+	if s.cfg.MCP.Enabled {
+		mux.HandleFunc(s.cfg.MCP.Path, s.auth(s.newMCPHandler().ServeHTTP))
+		mux.HandleFunc("GET /api/mcp/events", s.auth(s.handleMCPEvents))
+	}
 	if s.cfg.Enabled {
 		mux.HandleFunc("GET /api/ports", s.auth(s.handlePorts))
 		mux.HandleFunc("GET /api/ports/{name}/ws", s.auth(s.handleWebSocket))
@@ -103,11 +107,8 @@ func (s *Server) handler() http.Handler {
 		mux.HandleFunc("POST /api/ports/{name}/transfer/send", s.auth(s.handleTransferSend))
 		mux.HandleFunc("POST /api/ports/{name}/transfer/receive", s.auth(s.handleTransferReceive))
 		mux.Handle("GET /src/node_modules/", http.StripPrefix("/src/node_modules", http.FileServerFS(rootfs.NodeModules)))
+		// Keep the static fallback less specific than MCP in both path and method.
 		mux.Handle("/", http.FileServerFS(rootfs.StaticFolder))
-	}
-	if s.cfg.MCP.Enabled {
-		mux.HandleFunc(s.cfg.MCP.Path, s.auth(s.newMCPHandler().ServeHTTP))
-		mux.HandleFunc("GET /api/mcp/events", s.auth(s.handleMCPEvents))
 	}
 	return mux
 }

@@ -97,7 +97,7 @@ var tftpCmd = &cli.Command{
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
-		cfg, ok := ctx.Value(cmd.ConfigCtx).(config.Config)
+		cfg, ok := cmd.ConfigConfig(ctx)
 		if !ok {
 			return fmt.Errorf("config not loaded")
 		}

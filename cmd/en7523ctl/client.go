@@ -10,7 +10,6 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/cmd"
-	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/daemonclient"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/modemcmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/progressbar"
@@ -20,7 +19,7 @@ func daemonClient(ctx context.Context, c *cli.Command) (*daemonclient.Client, er
 	host := c.String("host")
 	token := c.String("token")
 	if host == "" {
-		if cfg, ok := ctx.Value(cmd.ConfigCtx).(config.Config); ok {
+		if cfg, ok := cmd.ConfigConfig(ctx); ok {
 			host = cfg.Web.Listen
 			if token == "" {
 				token = cfg.Web.Token

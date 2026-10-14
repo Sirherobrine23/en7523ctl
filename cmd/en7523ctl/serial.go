@@ -86,7 +86,7 @@ var serialCmd = &cli.Command{
 }
 
 func directSerialPort(ctx context.Context, name string) (config.SerialPort, error) {
-	cfg, ok := ctx.Value(cmd.ConfigCtx).(config.Config)
+	cfg, ok := cmd.ConfigConfig(ctx)
 	if !ok {
 		return config.SerialPort{}, errors.New("config not loaded")
 	}
