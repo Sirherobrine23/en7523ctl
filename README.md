@@ -1,23 +1,27 @@
 # en7523ctl
 
-`en7523ctl` is a Go utility for maintaining the Airoha EN7523 kernel patch series and running a multi-port UART log collector with an SSH console server.
+`en7523ctl` is a Go utility for maintaining the Airoha kernel and U-Boot patch series and running a multi-port UART log collector with an SSH console server.
 
 The project has two independent areas:
 
-- **Kernel/OpenWrt migration tools**: rebuild, synchronize, and export EN7523 branches as numbered OpenWrt patches.
+- **Kernel/U-Boot migration tools**: import and export a single patch series as numbered OpenWrt patches.
 - **Serial daemon/client**: reconnect to USB serial adapters, keep persistent UART logs, split logs immediately at EN7523 boot boundaries, expose shared consoles over SSH/Web/MCP, and let any local `en7523ctl` process act as a Docker-like client of the daemon.
 
 The serial daemon does not require Git. Git is only required by the migration commands.
 
 ## Features
 
-### Kernel and OpenWrt migration
+### Kernel, U-Boot and OpenWrt migration
 
 - Uses the native `git` executable for clone, fetch, switch, reset, apply, commit, format-patch, and push operations.
 - Applies mailboxes with `git am -3` first.
-- Falls back to `git apply -p1 --3way` and creates a fallback commit when necessary.
-- Exports branches named `airoha_en7523_*` or `airoha_an7523_*` into the OpenWrt patch directory.
-- Preserves native `git format-patch` output, including authorship, trailers, binary diffs, and commit subjects.
+- Falls back to checked `git apply --index -p1`, then three-way application, for patches without mail headers or blob IDs.
+- Uses only `airoha_all` for the kernel. Generic and target base patches are marked by a `<version>-openwrt` tag, without creating a separate base branch.
+- Imports U-Boot from the package version tag, marking base patches with a `<version>-openwrt` tag and applying project patches on a configurable series branch (default `airoha_all` for imports). Exports use the current branch when none is configured.
+- Preserves author, date, message, trailers and binary payloads. Exports first-parent diffs, including merge resolutions, with no Git version signature or text blob indices. Renames become delete/add diffs for the OpenWrt `patch` workflow.
+- Numbers one series as `<group>-<sequence padded to four digits>-airoha_all-<subject>.patch`; the kernel group follows existing base patches, and U-Boot uses group `1000`.
+- Recognizes legacy generated filenames only to import them into the single series and remove stale exports. Topic branches are never traversed.
+- Refuses imports into dirty checkouts or unfinished Git operations; validates and generates exports before replacing old files.
 - Supports the stable and testing kernel versions selected by the Airoha OpenWrt target.
 - Handles patch installation across different filesystems. If a direct rename from `/tmp` to the OpenWrt tree fails with `EXDEV`, the exporter copies into a temporary file in the destination directory, syncs it, and performs a local atomic rename.
 
@@ -95,10 +99,10 @@ Ensure `~/.local/bin` is in `PATH` when invoking the binary manually.
 ```text
 en7523ctl [--config file.json] <command>
 
-migrate | main      migrate kernel/OpenWrt patch branches
-export              export main kernel branches to OpenWrt patches
-export-new          export backport kernel branches to OpenWrt patches
-sync-kernels        synchronize local EN7523 branches from origin
+migrate | main      import the kernel or U-Boot patch series
+export              export the kernel or U-Boot series to OpenWrt patches
+export --new        export the backport kernel series
+sync-kernels        synchronize airoha_all and its base tag from origin
 serve               run the serial collector and SSH server
 ports | ps          list UARTs from the running daemon
 console             attach this terminal to a daemon-managed UART
@@ -222,8 +226,9 @@ Create `~/.config/en7523ctl/config.json`:
     "main_kernel": "linux",
     "backport_kernel": "linux_backport",
     "openwrt": "openwrt",
-    "patcher_dir": "tmp_patcher",
-    "branch_prefix": "airoha_en7523",
+    "u_boot": "u-boot",
+    "u_boot_repository_upstream": "https://github.com/u-boot/u-boot.git",
+    "u_boot_branch": "",
     "patcher_source": 0,
     "ignore_generic": false,
     "push": false,
@@ -287,13 +292,67 @@ cd "$HOME"
 | `main_kernel`     | Main EN7523 kernel repository directory.                                                                                                                  |
 | `backport_kernel` | Kernel tree used for migration to the selected OpenWrt kernel version.                                                                                    |
 | `openwrt`         | OpenWrt source tree directory.                                                                                                                            |
-| `patcher_dir`     | Temporary mailbox directory used during migration.                                                                                                        |
-| `branch_prefix`   | Base branch prefix, normally `airoha_en7523`.                                                                                                             |
-| `patcher_source`  | `0` imports commits from kernel branches; `1` rebuilds branches from OpenWrt patches. `migrate --from-openwrt` overrides this to `1` for that invocation. |
-| `ignore_generic`  | Skip generic and target OpenWrt patch application.                                                                                                        |
-| `push`            | Force-push migrated branches and tags, synchronize, then export patches.                                                                                  |
+| `u_boot` | U-Boot checkout directory, normally `u-boot`. |
+| `u_boot_repository_upstream` | Upstream U-Boot clone/fetch URL. |
+| `u_boot_branch` | Optional U-Boot series branch. Empty uses the current branch for export and `airoha_all` for import; an explicit name may resolve locally or under `origin/` on export. |
+| `patcher_source` | Kernel only: `0` imports the main kernel's `airoha_all`; `1` imports OpenWrt project patches. `migrate --from-openwrt` selects `1`. |
+| `ignore_generic`  | Reuse the recorded kernel baseline instead of rebuilding generic and target base patches.                                                                                                        |
+| `push`            | Kernel only: force-push `airoha_all` and tags, synchronize, then export patches.                                                                                  |
 | `rewrite_history` | Run the legacy `git filter-branch` step. Keep disabled unless explicitly required.                                                                        |
 | `manual_shell`    | Open `$SHELL` with `FILE_PATCH` set after automatic patch application fails.                                                                              |
+
+### Patch migration commands
+
+```sh
+en7523ctl migrate                         # main kernel airoha_all -> linux_backport
+en7523ctl migrate --from-openwrt          # OpenWrt patches -> linux_backport airoha_all
+en7523ctl export                          # main kernel -> OpenWrt
+en7523ctl export --new                    # backport kernel -> OpenWrt
+
+en7523ctl migrate --target u-boot          # tag from uboot-airoha/Makefile -> U-Boot checkout
+en7523ctl migrate --target u-boot --tag v2026.07
+en7523ctl export --target u-boot
+# Existing U-Boot branch:
+en7523ctl export --target u-boot --branch airoha_en7580
+```
+
+U-Boot always imports from `package/boot/uboot-airoha/patches`. Patches below
+`1000` form the OpenWrt base; legacy exports starting at `1000` and new generated
+patches form the project series. Without `--branch`/`u_boot_branch`, export uses
+the current branch (for example `main`); import creates `airoha_all`.
+
+Both targets mark the **last commit before your changes** with a fixed tag
+name: the upstream version tag plus `-openwrt`, for example
+`v6.18.55-openwrt` or `v2026.07-openwrt`. There are no base-tag flags or
+configuration fields. Imports create/update this marker after applying the
+OpenWrt base patches and create no base branch.
+
+Export automatically finds the nearest `<version>-openwrt` tag on the series'
+first-parent history and exports `tag..series`. Lightweight and annotated tags
+are accepted. This also handles a source kernel version different from OpenWrt,
+or a U-Boot version selected with `migrate --tag`.
+
+For an existing U-Boot checkout, mark its known base once, inside that repository:
+
+```sh
+git tag v2026.07-openwrt origin/openwrt
+en7523ctl export --target u-boot
+```
+
+For the kernel, mark its last base commit as `v<kernel-version>-openwrt`.
+Export leaves tags and the checkout intact. A missing versioned marker causes an
+error before replacing patches. Old base branches, unversioned `openwrt` tags
+and internal boundary refs are not used. Kernel push/sync includes versioned
+OpenWrt markers without force-fetching unrelated upstream tags.
+`--new` is kernel-only; `--tag` and `--branch` are U-Boot-only.
+
+Binary data is preserved for Git import/export. OpenWrt's ordinary `patch`/quilt
+application cannot install Git binary payloads; those files require package
+source files or a separate install step. They are never silently discarded with
+`--no-binary`. Text patches use `a/` and `b/` prefixes without timestamps.
+OpenWrt's canonical refresh command is
+`QUILT_DIFF_OPTS="-p" quilt refresh -p ab --no-index --no-timestamps`; see the
+[OpenWrt patch workflow](https://openwrt.org/docs/guide-developer/toolchain/use-patches-with-buildsystem).
 
 ### Serial port configuration
 

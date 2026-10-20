@@ -132,7 +132,8 @@ func TestExportPatchSeries(t *testing.T) {
 	run("add", "base")
 	run("commit", "-q", "-m", "base")
 	run("branch", "-M", "airoha_en7523")
-	run("switch", "-q", "-c", "airoha_en7523_net")
+	run("tag", "v6.18.55-openwrt")
+	run("switch", "-q", "-c", "airoha_all")
 	if err := os.WriteFile(filepath.Join(repo, "net"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestExportPatchSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := New(config.MigrationConfig{RootDir: root, MainKernel: "linux", BranchPrefix: "airoha_en7523"})
+	m := New(config.MigrationConfig{RootDir: root, MainKernel: "linux"})
 	m.Runner.Stdout = io.Discard
 	m.Runner.Stderr = io.Discard
 	if err := m.Export(ctx, repo, out); err != nil {
@@ -168,8 +169,8 @@ func TestExportPatchSeries(t *testing.T) {
 	sort.Strings(names)
 	want := []string{
 		"099-generic.patch",
-		"100-01-airoha_en7523_net-net-one.patch",
-		"100-02-airoha_en7523_net-net-two.patch",
+		"100-0001-airoha_all-net-one.patch",
+		"100-0002-airoha_all-net-two.patch",
 	}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("names=%v want=%v", names, want)
@@ -205,6 +206,7 @@ func TestExportPatchSeriesPrefersAllBranch(t *testing.T) {
 	run("add", "base")
 	run("commit", "-q", "-m", "base")
 	run("branch", "-M", "airoha_en7523")
+	run("tag", "v6.18.55-openwrt")
 
 	run("switch", "-q", "-c", "airoha_en7523_net")
 	if err := os.WriteFile(filepath.Join(repo, "net"), []byte("net\n"), 0o644); err != nil {
@@ -214,14 +216,14 @@ func TestExportPatchSeriesPrefersAllBranch(t *testing.T) {
 	run("commit", "-q", "-m", "net topic")
 
 	run("switch", "-q", "airoha_en7523")
-	run("switch", "-q", "-c", "airoha_en7523_all")
+	run("switch", "-q", "-c", "airoha_all")
 	if err := os.WriteFile(filepath.Join(repo, "all"), []byte("all\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run("add", "all")
 	run("commit", "-q", "-m", "all series")
 
-	m := New(config.MigrationConfig{RootDir: root, MainKernel: "linux", BranchPrefix: "airoha_en7523"})
+	m := New(config.MigrationConfig{RootDir: root, MainKernel: "linux"})
 	m.Runner.Stdout = io.Discard
 	m.Runner.Stderr = io.Discard
 	if err := m.Export(ctx, repo, out); err != nil {
@@ -238,7 +240,7 @@ func TestExportPatchSeriesPrefersAllBranch(t *testing.T) {
 	}
 	sort.Strings(names)
 	want := []string{
-		"001-01-airoha_en7523_all-all-series.patch",
+		"001-0001-airoha_all-all-series.patch",
 	}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("names=%v want=%v", names, want)
@@ -266,14 +268,14 @@ func TestPrepareBaseBranchUsesExactTag(t *testing.T) {
 	runGitTest(t, repo, "add", "version")
 	runGitTest(t, repo, "commit", "-q", "-m", "newer")
 
-	m := New(config.MigrationConfig{BranchPrefix: "airoha_en7523"})
+	m := New(config.MigrationConfig{})
 	m.Runner.Stdout = io.Discard
 	m.Runner.Stderr = io.Discard
 	if err := m.prepareBaseBranch(ctx, repo, "v6.12.1"); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := runGitTest(t, repo, "branch", "--show-current"); got != "airoha_en7523" {
+	if got := runGitTest(t, repo, "branch", "--show-current"); got != PatchBranch {
 		t.Fatalf("branch=%q", got)
 	}
 	if got := runGitTest(t, repo, "rev-parse", "HEAD"); got != tagged {

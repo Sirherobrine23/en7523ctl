@@ -1,7 +1,7 @@
 {
   "name": "en7523ctl",
   "version": "1.0.0",
-  "description": "`en7523ctl` is a Go utility for maintaining the Airoha EN7523 kernel patch series and running a multi-port UART log collector with an SSH console server.",
+  "description": "`en7523ctl` is a Go utility for maintaining the Airoha kernel and U-Boot patch series and running a multi-port UART log collector with an SSH console server.",
   "repository": {
     "type": "git",
     "url": "https://sirherobrine23.com.br/airoha_en7523/en7523ctl.git"

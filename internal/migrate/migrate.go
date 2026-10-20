@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,9 +21,9 @@ import (
 )
 
 var (
-	patchNameRE = regexp.MustCompile(`^(\d+)(?:-(\d+))?.*\.patch$`)
-	branchRE    = regexp.MustCompile(`^airoha_[ae]n7523_`)
-	renameFile  = os.Rename
+	patchNameRE      = regexp.MustCompile(`^(\d+)(?:-(\d+))?.*\.patch$`)
+	generatedPatchRE = regexp.MustCompile(`^\d+-\d+-airoha_(?:all|[ae]n7523_[^-]+)-`)
+	renameFile       = os.Rename
 )
 
 type Manager struct {
@@ -46,7 +45,6 @@ func New(cfg config.MigrationConfig) *Manager {
 func (m *Manager) MainKernelPath() string     { return resolve(m.Cfg.RootDir, m.Cfg.MainKernel) }
 func (m *Manager) BackportKernelPath() string { return resolve(m.Cfg.RootDir, m.Cfg.BackportKernel) }
 func (m *Manager) OpenWrtPath() string        { return resolve(m.Cfg.RootDir, m.Cfg.OpenWrt) }
-func (m *Manager) PatcherPath() string        { return resolve(m.Cfg.RootDir, m.Cfg.PatcherDir) }
 
 func resolve(root, p string) string {
 	if filepath.IsAbs(p) {
@@ -159,43 +157,20 @@ func (m *Manager) ApplyKernelPatch(ctx context.Context, repo, patch string) erro
 		return nil
 	}
 	_ = m.Runner.Git(ctx, repo, "am", "--abort")
-	fmt.Printf("git am failed; trying git apply --3way for %s\n", patch)
-	if err := m.Runner.Git(ctx, repo, "apply", "-p1", "--3way", "--", patch); err != nil {
+	fmt.Printf("git am failed; trying git apply for %s\n", patch)
+	// Quilt patches may have no blob IDs, including in shallow clones.
+	// Check before applying so a failed attempt leaves no partial changes.
+	if err := m.Runner.Git(ctx, repo, "apply", "--check", "-p1", "--", patch); err == nil {
+		if err := m.Runner.Git(ctx, repo, "apply", "--index", "-p1", "--", patch); err != nil {
+			return err
+		}
+	} else if err := m.Runner.Git(ctx, repo, "apply", "-p1", "--3way", "--", patch); err != nil {
 		return fmt.Errorf("patch %s failed with git am and git apply: %w", patch, err)
 	}
 	if err := m.Runner.Git(ctx, repo, "add", "-A"); err != nil {
 		return err
 	}
 	return m.Runner.Git(ctx, repo, "commit", "-m", "Applied patch "+filepath.Base(patch))
-}
-
-func (m *Manager) applyPatchToBranch(ctx context.Context, repo, branch, patch string, reset bool) error {
-	if branch == "" || patch == "" {
-		return errors.New("branch and patch are required")
-	}
-	fmt.Printf("\nApplying patch set to %s\n", branch)
-	if err := m.Runner.Git(ctx, repo, "switch", branch); err != nil {
-		if err := m.Runner.Git(ctx, repo, "switch", m.Cfg.BranchPrefix); err != nil {
-			return err
-		}
-		if err := m.Runner.Git(ctx, repo, "switch", "-c", branch); err != nil {
-			return err
-		}
-	}
-	if reset {
-		if err := m.Runner.Git(ctx, repo, "reset", "--hard", m.Cfg.BranchPrefix); err != nil {
-			return err
-		}
-	}
-	if err := m.ApplyKernelPatch(ctx, repo, patch); err != nil {
-		_ = m.Runner.Git(ctx, repo, "reset", "--hard", "HEAD")
-		_ = m.Runner.Git(ctx, repo, "clean", "-fd")
-		if m.Cfg.ManualShell {
-			return m.manualPatchShell(ctx, repo, patch, err)
-		}
-		return fmt.Errorf("manual conflict resolution required; patch is %s: %w", patch, err)
-	}
-	return nil
 }
 
 func (m *Manager) manualPatchShell(ctx context.Context, repo, patch string, cause error) error {
@@ -214,123 +189,36 @@ func (m *Manager) manualPatchShell(ctx context.Context, repo, patch string, caus
 	return cmd.Run()
 }
 
+// PatchBranch is the single kernel series. Topic branches are never traversed.
+const PatchBranch = "airoha_all"
+const kernelPatchRef = "refs/heads/" + PatchBranch
+
 func (m *Manager) SyncKernels(ctx context.Context) error {
 	repo := m.MainKernelPath()
-	if err := m.Runner.Git(ctx, repo, "fetch", "-a", "-p"); err != nil {
+	if err := m.requireClean(ctx, repo); err != nil {
 		return err
 	}
-	branches, err := localBranches(ctx, m.Runner, repo)
-	if err != nil {
+	if err := m.Runner.Git(ctx, repo, "fetch", "--prune", "origin"); err != nil {
 		return err
 	}
-	for _, branch := range branches {
-		if !strings.Contains(branch, m.Cfg.BranchPrefix) || strings.Contains(branch, "_backup") {
-			continue
-		}
-		if err := m.Runner.Git(ctx, repo, "checkout", branch); err != nil {
-			return err
-		}
-		if err := m.Runner.Git(ctx, repo, "branch", "--set-upstream-to=origin/"+branch, branch); err != nil {
-			return err
-		}
-		if err := m.Runner.Git(ctx, repo, "reset", "--hard", "remotes/origin/"+branch); err != nil {
-			return err
-		}
-		if err := m.Runner.Git(ctx, repo, "pull", "--ff-only"); err != nil {
-			return err
-		}
+	if err := m.syncKernelBaseTag(ctx, repo); err != nil {
+		return err
 	}
-	return nil
+	if err := m.Runner.Git(ctx, repo, "switch", "-C", PatchBranch, "origin/"+PatchBranch); err != nil {
+		return err
+	}
+	return m.Runner.Git(ctx, repo, "branch", "--set-upstream-to=origin/"+PatchBranch, PatchBranch)
 }
 
 func (m *Manager) Export(ctx context.Context, kernel, output string) error {
 	if kernel == "" || output == "" {
-		return errors.New("kernel and output are required")
+		return errors.New("repository and output are required")
 	}
-	if err := os.MkdirAll(output, 0o755); err != nil {
-		return err
-	}
-	maxPatch, highest, err := nextPatchBase(output)
+	base, err := m.versionedBase(ctx, kernel, kernelPatchRef)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Start patch prefix: %d, highest non-EN7523 patch: %d\n", maxPatch+1, highest)
-
-	entries, err := os.ReadDir(output)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".patch") {
-			continue
-		}
-		if patchNameRE.MatchString(e.Name()) && branchRE.MatchString(thirdDashField(e.Name())) {
-			path := filepath.Join(output, e.Name())
-			fmt.Printf("Removing old generated patch %s\n", path)
-			if err := os.Remove(path); err != nil {
-				return err
-			}
-		}
-	}
-
-	branches, err := localBranches(ctx, m.Runner, kernel)
-	if err != nil {
-		return err
-	}
-	branches = exportBranches(branches, m.Cfg.BranchPrefix)
-	tmpRoot, err := os.MkdirTemp("", "en7523ctl-export-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmpRoot)
-
-	for _, branch := range branches {
-		if !branchRE.MatchString(branch) || strings.Contains(branch, "_backup") {
-			continue
-		}
-		clean := branchRE.ReplaceAllString(branch, "")
-		tmp := filepath.Join(tmpRoot, strings.ReplaceAll(branch, "/", "_"))
-		if err := os.MkdirAll(tmp, 0o755); err != nil {
-			return err
-		}
-		revRange := m.Cfg.BranchPrefix + "..." + branch
-		if branch == m.Cfg.BranchPrefix+"_all" {
-			revRange = m.Cfg.BranchPrefix + ".." + branch
-		}
-		if err := m.Runner.Git(ctx, kernel, "format-patch", "--no-numbered", "-s", "-o", tmp, revRange); err != nil {
-			return err
-		}
-		patches, err := sortedPatches(tmp)
-		if err != nil {
-			return err
-		}
-		if len(patches) == 0 {
-			continue
-		}
-		maxPatch++
-		for _, patch := range patches {
-			base := filepath.Base(patch)
-			seq, commitName, err := splitFormatPatchName(base)
-			if err != nil {
-				return err
-			}
-			newName := fmt.Sprintf("%03d-%02d-airoha_en7523_%s-%s", maxPatch, seq, clean, commitName)
-			target := filepath.Join(output, newName)
-			if err := moveFileAtomic(patch, target); err != nil {
-				return fmt.Errorf("install exported patch %s: %w", newName, err)
-			}
-		}
-	}
-	return nil
-}
-
-func exportBranches(branches []string, base string) []string {
-	all := base + "_all"
-	if slices.Contains(branches, all) {
-		fmt.Printf("Found %s; exporting only %s..%s\n", all, base, all)
-		return []string{all}
-	}
-	return branches
+	return m.exportSeries(ctx, kernel, output, base, kernelPatchRef, false)
 }
 
 func moveFileAtomic(source, target string) error {
@@ -397,7 +285,7 @@ func nextPatchBase(output string) (base, highest int, err error) {
 		return 0, 0, err
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".patch") || strings.Contains(e.Name(), "airoha_en7523_") || strings.Contains(e.Name(), "airoha_an7523_") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".patch") || isGeneratedPatch(e.Name()) {
 			continue
 		}
 		m := patchNameRE.FindStringSubmatch(e.Name())
@@ -425,22 +313,6 @@ func splitFormatPatchName(name string) (int, string, error) {
 		return 0, "", err
 	}
 	return n, name[idx+1:], nil
-}
-
-func localBranches(ctx context.Context, r *gitutil.Runner, repo string) ([]string, error) {
-	out, err := r.GitOutput(ctx, repo, "branch", "--format=%(refname:short)")
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(out) == "" {
-		return nil, nil
-	}
-	lines := strings.Split(out, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSpace(lines[i])
-	}
-	sort.Strings(lines)
-	return lines, nil
 }
 
 func sortedPatches(dir string) ([]string, error) {
@@ -484,17 +356,8 @@ func sortedPatches(dir string) ([]string, error) {
 	return out, nil
 }
 
-func thirdDashField(name string) string {
-	parts := strings.Split(name, "-")
-	if len(parts) < 3 {
-		return ""
-	}
-	return parts[2]
-}
-
-func isGeneratedEN7523Patch(path string) bool {
-	field := thirdDashField(filepath.Base(path))
-	return strings.HasPrefix(field, "airoha_en7523_") || strings.HasPrefix(field, "airoha_an7523_")
+func isGeneratedPatch(path string) bool {
+	return generatedPatchRE.MatchString(filepath.Base(path))
 }
 
 func copyTree(src, dst string) error {
@@ -545,6 +408,9 @@ func copyTree(src, dst string) error {
 }
 
 func (m *Manager) Run(ctx context.Context) error {
+	if m.Cfg.PatcherSource != 0 && m.Cfg.PatcherSource != 1 {
+		return fmt.Errorf("unknown patcher_source %d", m.Cfg.PatcherSource)
+	}
 	v, err := m.DetectKernelVersion()
 	if err != nil {
 		return err
@@ -566,11 +432,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		return err
 	}
 
-	_ = m.Runner.Git(ctx, backport, "am", "--abort")
-	if err := m.Runner.Git(ctx, backport, "reset", "--hard"); err != nil {
-		return err
-	}
-	if err := m.Runner.Git(ctx, backport, "clean", "-fd"); err != nil {
+	if err := m.requireClean(ctx, backport); err != nil {
 		return err
 	}
 
@@ -608,9 +470,21 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 	}
 
+	marker := openWrtBaseRef("v" + v.Full)
+	if !m.Cfg.IgnoreGeneric {
+		if err := m.Runner.Git(ctx, backport, "update-ref", marker, "HEAD"); err != nil {
+			return err
+		}
+	} else {
+		marker, err = m.versionedBase(ctx, backport, kernelPatchRef)
+		if err != nil {
+			return err
+		}
+	}
+
 	switch m.Cfg.PatcherSource {
 	case 0:
-		if err := m.migrateFromKernelBranches(ctx, backport); err != nil {
+		if err := m.migrateFromKernel(ctx, backport); err != nil {
 			return err
 		}
 	case 1:
@@ -629,12 +503,12 @@ func (m *Manager) Run(ctx context.Context) error {
 	if m.Cfg.RewriteHistory {
 		r := *m.Runner
 		r.Env = append(r.Env, "FILTER_BRANCH_SQUELCH_WARNING=1")
-		if err := r.Git(ctx, backport, "filter-branch", "-f", "--tag-name-filter", "cat", "--", "--all"); err != nil {
+		if err := r.Git(ctx, backport, "filter-branch", "-f", "--tag-name-filter", "cat", "--", kernelPatchRef); err != nil {
 			return err
 		}
 	}
 	if m.Cfg.Push {
-		if err := m.Runner.Git(ctx, backport, "push", "-f", "--all"); err != nil {
+		if err := m.Runner.Git(ctx, backport, "push", "-f", "origin", kernelPatchRef, marker); err != nil {
 			return err
 		}
 		if err := m.Runner.Git(ctx, backport, "push", "--tags"); err != nil {
@@ -662,7 +536,7 @@ func (m *Manager) prepareBaseBranch(ctx context.Context, repo, tag string) error
 	// -C creates the branch when absent or resets the existing branch to the
 	// exact kernel tag. This avoids inheriting whichever HEAD happened to be
 	// checked out in an already existing backport repository.
-	return m.Runner.Git(ctx, repo, "switch", "-C", m.Cfg.BranchPrefix, tag)
+	return m.Runner.Git(ctx, repo, "switch", "-C", PatchBranch, "refs/tags/"+tag)
 }
 
 func (m *Manager) applyPatchDir(ctx context.Context, repo, dir string, skipGenerated bool) error {
@@ -674,7 +548,7 @@ func (m *Manager) applyPatchDir(ctx context.Context, repo, dir string, skipGener
 		return err
 	}
 	for _, patch := range patches {
-		if skipGenerated && isGeneratedEN7523Patch(patch) {
+		if skipGenerated && isGeneratedPatch(patch) {
 			continue
 		}
 		if err := m.ApplyKernelPatch(ctx, repo, patch); err != nil {
@@ -689,79 +563,44 @@ func (m *Manager) applyPatchDir(ctx context.Context, repo, dir string, skipGener
 	return nil
 }
 
-func (m *Manager) migrateFromKernelBranches(ctx context.Context, backport string) error {
-	fmt.Println("Migrating patch series from main kernel branches")
-	patcher := m.PatcherPath()
-	if err := os.RemoveAll(patcher); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(patcher, 0o755); err != nil {
-		return err
-	}
-	branches, err := localBranches(ctx, m.Runner, m.MainKernelPath())
+func (m *Manager) migrateFromKernel(ctx context.Context, backport string) error {
+	fmt.Println("Migrating airoha_all from the main kernel")
+	sourceBase, err := m.versionedBase(ctx, m.MainKernelPath(), kernelPatchRef)
 	if err != nil {
 		return err
 	}
-	for _, branch := range branches {
-		if branch == m.Cfg.BranchPrefix || !strings.Contains(branch, m.Cfg.BranchPrefix) || strings.Contains(branch, "_backup") {
-			continue
-		}
-		patch := filepath.Join(patcher, strings.ReplaceAll(branch, "/", "_")+".am")
-		if err := m.Runner.GitToFile(ctx, m.MainKernelPath(), patch, "format-patch", "--no-numbered", "--stdout", m.Cfg.BranchPrefix+"..."+branch); err != nil {
-			return err
-		}
-		info, err := os.Stat(patch)
-		if err != nil {
-			return err
-		}
-		if info.Size() == 0 {
-			if err := ensureBranch(ctx, m.Runner, backport, m.Cfg.BranchPrefix, branch); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := m.applyPatchToBranch(ctx, backport, branch, patch, true); err != nil {
+	tmp, err := os.MkdirTemp("", "en7523ctl-migrate-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	patches, err := m.stageSeries(ctx, m.MainKernelPath(), sourceBase, kernelPatchRef, tmp)
+	if err != nil {
+		return err
+	}
+	marker, err := m.versionedBase(ctx, backport, kernelPatchRef)
+	if err != nil {
+		return err
+	}
+	if err := m.Runner.Git(ctx, backport, "switch", "-C", PatchBranch, marker); err != nil {
+		return err
+	}
+	for _, patch := range patches {
+		if err := m.applyPatch(ctx, backport, patch); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func ensureBranch(ctx context.Context, r *gitutil.Runner, repo, base, branch string) error {
-	if err := r.Git(ctx, repo, "switch", branch); err == nil {
-		return nil
-	}
-	if err := r.Git(ctx, repo, "switch", base); err != nil {
-		return err
-	}
-	return r.Git(ctx, repo, "switch", "-c", branch)
 }
 
 func (m *Manager) migrateFromOpenWrtPatches(ctx context.Context, backport, version string) error {
-	fmt.Println("Migrating EN7523 patches from OpenWrt")
 	dir := filepath.Join(m.OpenWrtPath(), "target/linux/airoha", "patches-"+version)
-	patches, err := sortedPatches(dir)
+	marker, err := m.versionedBase(ctx, backport, kernelPatchRef)
 	if err != nil {
 		return err
 	}
-	seen := map[string]bool{}
-	for _, patch := range patches {
-		branch := thirdDashField(filepath.Base(patch))
-		if !branchRE.MatchString(branch) {
-			continue
-		}
-		if !seen[branch] {
-			if err := ensureBranch(ctx, m.Runner, backport, m.Cfg.BranchPrefix, branch); err != nil {
-				return err
-			}
-			if err := m.Runner.Git(ctx, backport, "reset", "--hard", m.Cfg.BranchPrefix); err != nil {
-				return err
-			}
-			seen[branch] = true
-		}
-		if err := m.applyPatchToBranch(ctx, backport, branch, patch, false); err != nil {
-			return err
-		}
+	if err := m.Runner.Git(ctx, backport, "switch", "-C", PatchBranch, marker); err != nil {
+		return err
 	}
-	return nil
+	return m.applySelectedPatches(ctx, backport, dir, isGeneratedPatch)
 }

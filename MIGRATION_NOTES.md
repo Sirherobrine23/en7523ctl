@@ -1,46 +1,41 @@
-# Notas da migração Bash → Go
+# Migração de patches
 
-## Mapeamento
+O backend usa o executável Git nativo. O antigo script `v2_migrate_patchs.sh` e
+a descoberta de topic branches foram removidos.
 
-| Script Bash                      | Implementação Go                         |
-| -------------------------------- | ---------------------------------------- |
-| descoberta de `ROOT_DIR` e paths | `config.MigrationConfig` + `Normalize()` |
-| leitura de `KERNEL_PATCHVER`     | `Manager.DetectKernelVersion()`          |
-| `apply_kernel_patch`             | `Manager.ApplyKernelPatch()`             |
-| `apply_patch_file_to_branch`     | `Manager.applyPatchToBranch()`           |
-| `en7523_sync_to_kernel`          | `Manager.SyncKernels()`                  |
-| `export_en7523_patch`            | `Manager.Export()`                       |
-| `sort_patches`                   | `sortedPatches()`                        |
-| `main`                           | `Manager.Run()`                          |
+- Kernel: somente `airoha_all`. A importação parte da tag exata do kernel,
+  aplica os patches genéricos, copia os arquivos genéricos e aplica os patches
+  base do target. O limite fica em `v<versão-do-kernel>-openwrt`.
+- U-Boot: a versão upstream vem de `PKG_VERSION` ou de `--tag`. Os patches
+  abaixo de `1000` são aplicados na branch da série e marcados pela tag
+  `v<versão-do-U-Boot>-openwrt`. Depois são aplicados os patches do projeto;
+  nenhuma branch de base é criada. A branch da série é `u_boot_branch` ou
+  `airoha_all` na importação; a exportação usa a branch atual por padrão.
+- O nome da tag de base segue uma regra fixa: a tag upstream mais `-openwrt`,
+  como `v6.18.55-openwrt` e `v2026.07-openwrt`. Não há flags ou campos de
+  configuração para escolher esse nome.
+- A exportação usa a tag versionada mais próxima na cadeia first-parent. São
+  aceitas tags leves e anotadas. A tag marca o último commit antes das alterações
+  próprias; a exportação não move tags. Marca ausente causa erro, sem fallback
+  para branches antigas, tags sem versão ou refs internas.
+- Push/sync do kernel inclui as tags versionadas do OpenWrt, sem sobrescrever
+  tags upstream não relacionadas.
+- Ambos usam `git am -3`; patches sem cabeçalhos de email ou índices de blobs
+  têm fallback para `git apply`. `manual_shell` abre `$SHELL` com `FILE_PATCH` e
+  `PATCH_REPO` após falhas. A shell deve resolver e commitar antes de retornar 0.
+- Exportação: percorre first-parent e gera mbox com os diffs de cada commit,
+  incluindo merges contra o primeiro pai. `git mailsplit` separa as mensagens.
+  Assim, resoluções de merge também são exportadas, com autor e mensagem.
+- Nomes: `<grupo>-<sequência com quatro dígitos>-airoha_all-<assunto>.patch`.
+  O grupo segue os patches base do kernel e é `1000` no U-Boot.
+- Normalização: sem assinatura da versão do Git nem índices de blobs de texto;
+  prefixos `a/` e `b/`, sem timestamps; renames viram remoção/criação.
+  Dados e índices binários são preservados para Git, mas requerem instalação
+  separada no OpenWrt, cujo `patch` não suporta `GIT binary patch`.
+- Os nomes antigos são reconhecidos somente para importar sequencialmente e
+  limpar exports obsoletos; não recriam branches antigas.
+- Imports recusam alterações locais ou operações Git pendentes. Exports geram
+  todos os arquivos antes de substituir a série anterior. A instalação mantém
+  o fallback de cópia/rename atômico entre filesystems.
 
-## Alterações intencionais
-
-1. **Sem execução destrutiva implícita:** chamar o binário sem comando exibe ajuda; é necessário usar `migrate` ou `main`.
-2. **Tag exata:** a branch base é resetada para `v<KERNEL_VERSION_FULL>`, não para o primeiro resultado de `git tag`.
-3. **Histórico:** `rewrite_history` é rejeitado no modo puro `go-git`; a chamada original de `filter-branch` não possuía filtro de conteúdo.
-4. **Push:** o force-push só é executado quando `push` está ativado.
-5. **Conflitos:** os patches são analisados e aplicados em Go com `go-gitdiff`. A aplicação é estrita; com `manual_shell`, conflitos abrem `$SHELL` e exportam `FILE_PATCH`.
-6. **Patches OpenWrt:** a seleção aceita branches `airoha_en7523_*` **ou** `airoha_an7523_*`. O script original continha dois testes negativos consecutivos que descartavam ambos os prefixos.
-7. **Makefiles:** o parser aceita `=`, `:=`, `?=` e `+=`.
-8. **Mbox:** os patches são gerados diretamente dos commits e trees pelo `go-git`; a série também é concatenada em `.am` sem invocar `git format-patch`.
-9. **Worktree temporária:** reset e limpeza são feitos pela API de worktree do `go-git` antes da migração e após falhas de aplicação.
-10. **Confinamento de paths:** a aplicação dos diffs usa `os.Root`; um patch não consegue escrever fora do worktree por `..` nem atravessando um symlink intermediário.
-
-## Daemon serial
-
-O daemon é independente da execução de migração. Cada porta configurada possui:
-
-- reconexão automática;
-- timeout de leitura para desligamento limpo;
-- log persistente;
-- buffer circular em memória;
-- assinantes SSH não bloqueantes;
-- uma única sessão de escrita por vez;
-- opção `read_only` para bloquear escrita remota.
-
-## Backend Git
-
-- Não há chamadas a `git(1)` nem parsing da saída textual do Git.
-- Refs, commits, trees, tags, fetch e push são manipulados por `go-git/v5`.
-- A exportação percorre a cadeia first-parent entre `airoha_en7523` e cada topic branch; branches de patch devem permanecer lineares.
-- Patches binários dependem de dados binários presentes no patch de entrada. A exportação de commits binários pelo encoder do `go-git` pode não equivaler a `git format-patch --binary`.
+Veja os comandos e as opções atuais em [README.md](README.md).

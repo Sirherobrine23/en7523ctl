@@ -23,8 +23,9 @@ type MigrationConfig struct {
 	MainKernel               string `json:"main_kernel"`
 	BackportKernel           string `json:"backport_kernel"`
 	OpenWrt                  string `json:"openwrt"`
-	PatcherDir               string `json:"patcher_dir"`
-	BranchPrefix             string `json:"branch_prefix"`
+	UBoot                    string `json:"u_boot"`
+	UBootRepositoryUpstream  string `json:"u_boot_repository_upstream"`
+	UBootBranch              string `json:"u_boot_branch"`
 	PatcherSource            int    `json:"patcher_source"`
 	IgnoreGeneric            bool   `json:"ignore_generic"`
 	Push                     bool   `json:"push"`
@@ -163,8 +164,9 @@ func Default() *Config {
 			MainKernel:               "linux",
 			BackportKernel:           "linux_backport",
 			OpenWrt:                  "openwrt",
-			PatcherDir:               "tmp_patcher",
-			BranchPrefix:             "airoha_en7523",
+			UBoot:                    "u-boot",
+			UBootRepositoryUpstream:  "https://github.com/u-boot/u-boot.git",
+			UBootBranch:              "",
 			PatcherSource:            0,
 		},
 		Daemon: DaemonConfig{
@@ -232,11 +234,11 @@ func (c *Config) Normalize() {
 	if c.Migration.OpenWrt == "" {
 		c.Migration.OpenWrt = "openwrt"
 	}
-	if c.Migration.PatcherDir == "" {
-		c.Migration.PatcherDir = "tmp_patcher"
+	if c.Migration.UBoot == "" {
+		c.Migration.UBoot = "u-boot"
 	}
-	if c.Migration.BranchPrefix == "" {
-		c.Migration.BranchPrefix = "airoha_en7523"
+	if c.Migration.UBootRepositoryUpstream == "" {
+		c.Migration.UBootRepositoryUpstream = "https://github.com/u-boot/u-boot.git"
 	}
 	if c.Daemon.Listen == "" {
 		c.Daemon.Listen = "0.0.0.0:2222"
