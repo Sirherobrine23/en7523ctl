@@ -13,13 +13,23 @@ var migrateCmd = &cli.Command{
 	Aliases: []string{"main"},
 	Usage:   "import a single kernel or U-Boot patch series",
 	Flags: []cli.Flag{
-		&cli.StringFlag{Name: "target", Value: "kernel", Usage: "patch target: kernel or u-boot"},
-		&cli.StringFlag{Name: "branch", Usage: "U-Boot series branch (u_boot_branch, otherwise airoha_all)"},
-		&cli.StringFlag{Name: "tag", Usage: "U-Boot upstream tag (defaults to the OpenWrt package version)"},
+		&cli.StringFlag{
+			Name:  "target",
+			Value: "kernel",
+			Usage: "patch target: kernel or u-boot",
+		},
+		&cli.StringFlag{
+			Name:  "branch",
+			Usage: "U-Boot series branch (u_boot_branch, otherwise airoha_all)",
+		},
+		&cli.StringFlag{
+			Name:  "tag",
+			Usage: "U-Boot upstream tag (defaults to the OpenWrt package version)",
+		},
 		&cli.BoolFlag{
 			Name:    "from-openwrt",
 			Aliases: []string{"openwrt-patches"},
-			Usage:   "import airoha_all from OpenWrt patches instead of the main kernel",
+			Usage:   "rebuild airoha_all in main_kernel using OpenWrt project patches",
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {

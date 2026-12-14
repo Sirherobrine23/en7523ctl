@@ -161,18 +161,18 @@ func TestKernelSingleSeriesImportsAndOpenWrtPatchApplication(t *testing.T) {
 			t.Fatal("text blob index remains")
 		}
 	}
+	writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/airoha/Makefile"), []byte("KERNEL_PATCHVER:=6.18\n"))
+	writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/generic/kernel-6.18"), []byte("LINUX_VERSION-6.18 = .55\n"))
 	for _, fromOpenWrt := range []bool{false, true} {
 		dest := filepath.Join(root, "dest-"+map[bool]string{false: "kernel", true: "openwrt"}[fromOpenWrt])
 		runGitTest(t, root, "clone", "-q", source, dest)
-		runGitTest(t, dest, "branch", "-f", "airoha_en7523", "origin/airoha_en7523")
-
-		var err error
+		m.Cfg.MainKernel = dest
+		m.Cfg.IgnoreGeneric = true
+		m.Cfg.PatcherSource = 0
 		if fromOpenWrt {
-			err = m.migrateFromOpenWrtPatches(context.Background(), dest, "6.18")
-		} else {
-			err = m.migrateFromKernel(context.Background(), dest)
+			m.Cfg.PatcherSource = 1
 		}
-		if err != nil {
+		if err := m.Run(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if got := runGitTest(t, dest, "rev-parse", "HEAD^{tree}"); got != wantTree {
@@ -239,56 +239,147 @@ func TestUBootImportRefusesLocalChanges(t *testing.T) {
 }
 
 func TestKernelVersionedBoundaryAndFullImport(t *testing.T) {
+	for _, sourceKind := range []int{0, 1} {
+		t.Run(map[int]string{0: "kernel", 1: "openwrt"}[sourceKind], func(t *testing.T) {
+			root := t.TempDir()
+			source := filepath.Join(root, "linux")
+			initSeriesRepo(t, source)
+			runGitTest(t, source, "branch", "-M", PatchBranch)
+			writeSeriesFile(t, filepath.Join(source, "release"), []byte("6.18.55\n"))
+			runGitTest(t, source, "add", "release")
+			runGitTest(t, source, "commit", "-qm", "Linux 6.18.55")
+			runGitTest(t, source, "tag", "v6.18.55")
+			upstream := filepath.Join(root, "upstream")
+			runGitTest(t, root, "clone", "-q", source, upstream)
+			writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/airoha/Makefile"), []byte("KERNEL_PATCHVER:=6.18\n"))
+			writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/generic/kernel-6.18"), []byte("LINUX_VERSION-6.18 = .55\n"))
+			writeSeriesFile(t, filepath.Join(source, "value"), []byte("baseline\n"))
+			runGitTest(t, source, "add", "value")
+			runGitTest(t, source, "commit", "-qm", "last OpenWrt base patch")
+			base := runGitTest(t, source, "rev-parse", "HEAD")
+			runGitTest(t, source, "tag", "v6.18.55-openwrt")
+			out := filepath.Join(root, "openwrt/target/linux/airoha/patches-6.18")
+			basePatch := runGitTest(t, source, "format-patch", "-1", "--stdout") + "\n"
+			var quiltLines []string
+			for _, line := range strings.Split(basePatch, "\n") {
+				if !strings.HasPrefix(line, "diff --git ") && !strings.HasPrefix(line, "index ") {
+					quiltLines = append(quiltLines, line)
+				}
+			}
+			writeSeriesFile(t, filepath.Join(out, "924-base.patch"), []byte(strings.Join(quiltLines, "\n")))
+			writeSeriesFile(t, filepath.Join(source, "value"), []byte("project\n"))
+			runGitTest(t, source, "add", "value")
+			runGitTest(t, source, "commit", "-qm", "project change")
+			wantTree := runGitTest(t, source, "rev-parse", "HEAD^{tree}")
+			m := testManager(config.MigrationConfig{RootDir: root, KernelRepositoryUpstream: "file://" + upstream, PatcherSource: sourceKind})
+			got, err := m.versionedBase(context.Background(), source, kernelPatchRef)
+			if err != nil || got != openWrtBaseRef("v6.18.55") {
+				t.Fatalf("base=%s want=%s error=%v", got, base, err)
+			}
+			if err := m.Export(context.Background(), source, out); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			repo := m.MainKernelPath()
+			if got := runGitTest(t, repo, "rev-parse", "HEAD^{tree}"); got != wantTree {
+				t.Fatalf("tree=%s want=%s", got, wantTree)
+			}
+			if got := runGitTest(t, repo, "branch", "--format=%(refname:short)"); got != PatchBranch {
+				t.Fatalf("unexpected branches: %s", got)
+			}
+			if _, err := m.versionedBase(context.Background(), repo, kernelPatchRef); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "linux_backport")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected backport checkout: %v", err)
+			}
+			// Fetch a new version not present in the destination and preserve the series.
+			writeSeriesFile(t, filepath.Join(upstream, "release"), []byte("6.18.56\n"))
+			runGitTest(t, upstream, "add", "release")
+			runGitTest(t, upstream, "commit", "-qm", "Linux 6.18.56")
+			runGitTest(t, upstream, "tag", "v6.18.56")
+			writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/generic/kernel-6.18"), []byte("LINUX_VERSION-6.18 = .56\n"))
+			if err := m.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := runGitTest(t, repo, "show", "HEAD:value"); got != "project" {
+				t.Fatalf("project series lost during version update: %s", got)
+			}
+			if got := runGitTest(t, repo, "show", "HEAD:release"); got != "6.18.56" {
+				t.Fatalf("wrong upstream version: %s", got)
+			}
+			if got := runGitTest(t, repo, "rev-list", "--count", "refs/tags/v6.18.56-openwrt"); got != "3" {
+				t.Fatalf("base history has %s commits, want root + release + base patch", got)
+			}
+			if got := runGitTest(t, repo, "for-each-ref", "--format=%(refname)", "refs/en7523ctl/"); got != "" {
+				t.Fatalf("temporary refs remain: %s", got)
+			}
+
+			// Export uses the versioned tag even if the OpenWrt baseline patch changed.
+			writeSeriesFile(t, filepath.Join(out, "924-base.patch"), []byte("changed baseline patch\n"))
+			if got, err := m.versionedBase(context.Background(), source, kernelPatchRef); err != nil || got != openWrtBaseRef("v6.18.56") {
+				t.Fatalf("base=%s error=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestKernelInitialImportInMainCheckout(t *testing.T) {
 	root := t.TempDir()
-	source := filepath.Join(root, "linux")
-	initSeriesRepo(t, source)
-	runGitTest(t, source, "branch", "-M", PatchBranch)
-	runGitTest(t, source, "tag", "v6.18.55")
+	upstream := filepath.Join(root, "upstream")
+	initSeriesRepo(t, upstream)
+	writeSeriesFile(t, filepath.Join(upstream, "release"), []byte("6.18.55\n"))
+	runGitTest(t, upstream, "add", "release")
+	runGitTest(t, upstream, "commit", "-qm", "Linux 6.18.55")
+	runGitTest(t, upstream, "tag", "v6.18.55")
+	wantTree := runGitTest(t, upstream, "rev-parse", "HEAD^{tree}")
 	writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/airoha/Makefile"), []byte("KERNEL_PATCHVER:=6.18\n"))
 	writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/generic/kernel-6.18"), []byte("LINUX_VERSION-6.18 = .55\n"))
-	writeSeriesFile(t, filepath.Join(source, "value"), []byte("baseline\n"))
-	runGitTest(t, source, "add", "value")
-	runGitTest(t, source, "commit", "-qm", "last OpenWrt base patch")
-	base := runGitTest(t, source, "rev-parse", "HEAD")
-	runGitTest(t, source, "tag", "v6.18.55-openwrt")
-	out := filepath.Join(root, "openwrt/target/linux/airoha/patches-6.18")
-	basePatch := runGitTest(t, source, "format-patch", "-1", "--stdout") + "\n"
-	var quiltLines []string
-	for _, line := range strings.Split(basePatch, "\n") {
-		if !strings.HasPrefix(line, "diff --git ") && !strings.HasPrefix(line, "index ") {
-			quiltLines = append(quiltLines, line)
-		}
-	}
-	writeSeriesFile(t, filepath.Join(out, "924-base.patch"), []byte(strings.Join(quiltLines, "\n")))
-	writeSeriesFile(t, filepath.Join(source, "value"), []byte("project\n"))
-	runGitTest(t, source, "add", "value")
-	runGitTest(t, source, "commit", "-qm", "project change")
-	wantTree := runGitTest(t, source, "rev-parse", "HEAD^{tree}")
-	m := testManager(config.MigrationConfig{RootDir: root, KernelRepositoryUpstream: "file://" + source, PatcherSource: 1})
-	got, err := m.versionedBase(context.Background(), source, kernelPatchRef)
-	if err != nil || got != openWrtBaseRef("v6.18.55") {
-		t.Fatalf("base=%s want=%s error=%v", got, base, err)
-	}
-	if err := m.Export(context.Background(), source, out); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "openwrt/target/linux/airoha/patches-6.18"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	m := testManager(config.MigrationConfig{RootDir: root, KernelRepositoryUpstream: "file://" + upstream})
+	if err := m.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "--from-openwrt") {
+		t.Fatalf("missing source error=%v", err)
+	}
+	m.Cfg.PatcherSource = 1
 	if err := m.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	repo := m.BackportKernelPath()
-	if got := runGitTest(t, repo, "rev-parse", "HEAD^{tree}"); got != wantTree {
-		t.Fatalf("tree=%s want=%s", got, wantTree)
+	if got := runGitTest(t, m.MainKernelPath(), "rev-parse", "HEAD^{tree}"); got != wantTree {
+		t.Fatalf("initial import tree=%s want=%s", got, wantTree)
 	}
-	if got := runGitTest(t, repo, "branch", "--format=%(refname:short)"); got != PatchBranch {
-		t.Fatalf("unexpected branches: %s", got)
+}
+
+func TestKernelImportPreservesPreviousSeriesOnFailure(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "linux")
+	initSeriesRepo(t, repo)
+	runGitTest(t, repo, "branch", "-M", PatchBranch)
+	runGitTest(t, repo, "tag", "v6.18.55-openwrt")
+	writeSeriesFile(t, filepath.Join(repo, "value"), []byte("project\n"))
+	runGitTest(t, repo, "add", "value")
+	runGitTest(t, repo, "commit", "-qm", "project")
+	previous := runGitTest(t, repo, "rev-parse", "HEAD")
+	writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/airoha/Makefile"), []byte("KERNEL_PATCHVER:=6.18\n"))
+	writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/generic/kernel-6.18"), []byte("LINUX_VERSION-6.18 = .55\n"))
+	writeSeriesFile(t, filepath.Join(root, "openwrt/target/linux/airoha/patches-6.18/930-0001-airoha_all-broken.patch"), []byte("broken patch\n"))
+	m := testManager(config.MigrationConfig{RootDir: root, PatcherSource: 1, IgnoreGeneric: true})
+	writeSeriesFile(t, filepath.Join(repo, "value"), []byte("local work\n"))
+	if err := m.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "local changes") {
+		t.Fatalf("dirty checkout error=%v", err)
 	}
-	if _, err := m.versionedBase(context.Background(), repo, kernelPatchRef); err != nil {
-		t.Fatal(err)
+	if got := runGitTest(t, repo, "rev-parse", "HEAD"); got != previous {
+		t.Fatal("dirty checkout was reset")
 	}
-	// Export uses the versioned tag even if the OpenWrt baseline patch changed.
-	writeSeriesFile(t, filepath.Join(out, "924-base.patch"), []byte("changed baseline patch\n"))
-	if got, err := m.versionedBase(context.Background(), source, kernelPatchRef); err != nil || got != openWrtBaseRef("v6.18.55") {
-		t.Fatalf("base=%s error=%v", got, err)
+	writeSeriesFile(t, filepath.Join(repo, "value"), []byte("project\n"))
+	if err := m.Run(context.Background()); err == nil {
+		t.Fatal("broken patch accepted")
+	}
+	if got := runGitTest(t, repo, "for-each-ref", "--format=%(objectname)", "refs/en7523ctl/previous-*"); got != previous {
+		t.Fatalf("previous series lost: %s want=%s", got, previous)
 	}
 }
 

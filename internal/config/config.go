@@ -21,7 +21,6 @@ type MigrationConfig struct {
 	KernelRepository         string `json:"kernel_repository"`
 	KernelRepositoryUpstream string `json:"kernel_repository_upstream"`
 	MainKernel               string `json:"main_kernel"`
-	BackportKernel           string `json:"backport_kernel"`
 	OpenWrt                  string `json:"openwrt"`
 	UBoot                    string `json:"u_boot"`
 	UBootRepositoryUpstream  string `json:"u_boot_repository_upstream"`
@@ -29,7 +28,6 @@ type MigrationConfig struct {
 	PatcherSource            int    `json:"patcher_source"`
 	IgnoreGeneric            bool   `json:"ignore_generic"`
 	Push                     bool   `json:"push"`
-	RewriteHistory           bool   `json:"rewrite_history"`
 	ManualShell              bool   `json:"manual_shell"`
 }
 
@@ -162,7 +160,6 @@ func Default() *Config {
 			KernelRepository:         "https://sirherobrine23.com.br/airoha_en7523/kernel.git",
 			KernelRepositoryUpstream: "https://github.com/gregkh/linux.git",
 			MainKernel:               "linux",
-			BackportKernel:           "linux_backport",
 			OpenWrt:                  "openwrt",
 			UBoot:                    "u-boot",
 			UBootRepositoryUpstream:  "https://github.com/u-boot/u-boot.git",
@@ -227,9 +224,6 @@ func (c *Config) Normalize() {
 	c.Migration.RootDir = filepath.Clean(c.Migration.RootDir)
 	if c.Migration.MainKernel == "" {
 		c.Migration.MainKernel = "linux"
-	}
-	if c.Migration.BackportKernel == "" {
-		c.Migration.BackportKernel = "linux_backport"
 	}
 	if c.Migration.OpenWrt == "" {
 		c.Migration.OpenWrt = "openwrt"

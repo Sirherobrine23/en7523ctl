@@ -3,9 +3,17 @@
 O backend usa o executável Git nativo. O antigo script `v2_migrate_patchs.sh` e
 a descoberta de topic branches foram removidos.
 
-- Kernel: somente `airoha_all`. A importação parte da tag exata do kernel,
-  aplica os patches genéricos, copia os arquivos genéricos e aplica os patches
-  base do target. O limite fica em `v<versão-do-kernel>-openwrt`.
+- Kernel: migração e aplicação diretamente em `main_kernel`, na série
+  `airoha_all`. A série atual é salva antes de reconstruir a base. O fetch da
+  tag upstream usa profundidade 2; uma branch órfã parte do pai da tag,
+  `git commit -C` cria o snapshot inicial e `git cherry-pick` reaplica o commit
+  da versão. A branch resultante substitui `airoha_all`. Depois são aplicados
+  os patches genéricos, os arquivos genéricos e os patches base do target.
+  O limite fica em `v<versão-do-kernel>-openwrt`, seguido pela série salva ou
+  pelos patches do OpenWrt com `--from-openwrt`. As tags upstream são preservadas.
+- Removidos `backport_kernel`, `rewrite_history` e o uso de `git filter-branch`.
+  Chaves antigas no JSON são ignoradas; `export --new` é um alias obsoleto de
+  `export`. Não é mais necessário sincronizar outro checkout após o push.
 - U-Boot: a versão upstream vem de `PKG_VERSION` ou de `--tag`. Os patches
   abaixo de `1000` são aplicados na branch da série e marcados pela tag
   `v<versão-do-U-Boot>-openwrt`. Depois são aplicados os patches do projeto;
@@ -37,5 +45,7 @@ a descoberta de topic branches foram removidos.
 - Imports recusam alterações locais ou operações Git pendentes. Exports geram
   todos os arquivos antes de substituir a série anterior. A instalação mantém
   o fallback de cópia/rename atômico entre filesystems.
+- Se a migração do kernel falhar, a série anterior permanece acessível em uma
+  ref local `refs/en7523ctl/previous-*`, informada na saída de erro.
 
 Veja os comandos e as opções atuais em [README.md](README.md).

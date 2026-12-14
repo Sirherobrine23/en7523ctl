@@ -12,10 +12,10 @@ import (
 var exportDecCmd = &cli.Command{
 	Name:    "export-new",
 	Aliases: []string{"export_new"},
-	Usage:   "export the backport kernel series to OpenWrt patches",
+	Usage:   "deprecated alias for export",
 	Hidden:  true,
 	Action: func(ctx context.Context, c *cli.Command) error {
-		return fmt.Errorf("use export --new, this command is deprecated")
+		return fmt.Errorf("use export, this command is deprecated")
 	},
 }
 
@@ -41,6 +41,8 @@ var exportCmd = &cli.Command{
 		&cli.BoolFlag{
 			Name:    "new",
 			Aliases: []string{"N"},
+			Usage:   "deprecated: export already uses main_kernel",
+			Hidden:  true,
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
@@ -71,9 +73,6 @@ var exportCmd = &cli.Command{
 		}
 		out := filepath.Join(mgr.OpenWrtPath(), "target/linux/airoha", "patches-"+v.PatchVersion)
 
-		if c.Bool("new") {
-			return mgr.Export(ctx, mgr.BackportKernelPath(), out)
-		}
 		return mgr.Export(ctx, mgr.MainKernelPath(), out)
 	},
 }

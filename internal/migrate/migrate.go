@@ -3,6 +3,7 @@ package migrate
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -42,9 +43,8 @@ func New(cfg config.MigrationConfig) *Manager {
 	return &Manager{Cfg: cfg, Runner: gitutil.NewRunner()}
 }
 
-func (m *Manager) MainKernelPath() string     { return resolve(m.Cfg.RootDir, m.Cfg.MainKernel) }
-func (m *Manager) BackportKernelPath() string { return resolve(m.Cfg.RootDir, m.Cfg.BackportKernel) }
-func (m *Manager) OpenWrtPath() string        { return resolve(m.Cfg.RootDir, m.Cfg.OpenWrt) }
+func (m *Manager) MainKernelPath() string { return resolve(m.Cfg.RootDir, m.Cfg.MainKernel) }
+func (m *Manager) OpenWrtPath() string    { return resolve(m.Cfg.RootDir, m.Cfg.OpenWrt) }
 
 func resolve(root, p string) string {
 	if filepath.IsAbs(p) {
@@ -407,7 +407,7 @@ func copyTree(src, dst string) error {
 	})
 }
 
-func (m *Manager) Run(ctx context.Context) error {
+func (m *Manager) Run(ctx context.Context) (runErr error) {
 	if m.Cfg.PatcherSource != 0 && m.Cfg.PatcherSource != 1 {
 		return fmt.Errorf("unknown patcher_source %d", m.Cfg.PatcherSource)
 	}
@@ -422,61 +422,107 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 	fmt.Println()
 
-	backport := m.BackportKernelPath()
-	if _, err := os.Stat(backport); errors.Is(err, os.ErrNotExist) {
-		fmt.Println("Cloning upstream kernel repository...")
-		if err := m.Runner.Run(ctx, m.Cfg.RootDir, "git", "clone", "--depth", "1", "-b", "v"+v.Full, m.Cfg.KernelRepositoryUpstream, backport); err != nil {
+	repo := m.MainKernelPath()
+	if _, err := os.Stat(repo); errors.Is(err, os.ErrNotExist) {
+		if m.Cfg.PatcherSource == 0 {
+			return fmt.Errorf("main kernel %s is missing; use --from-openwrt for the initial import", repo)
+		}
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			return err
+		}
+		if err := m.Runner.Git(ctx, repo, "init"); err != nil {
+			return err
+		}
+		origin := m.Cfg.KernelRepository
+		if origin == "" {
+			origin = m.Cfg.KernelRepositoryUpstream
+		}
+		if err := m.Runner.Git(ctx, repo, "remote", "add", "origin", origin); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	}
-
-	if err := m.requireClean(ctx, backport); err != nil {
+	if err := m.requireClean(ctx, repo); err != nil {
 		return err
 	}
 
+	// Save the source series before replacing its branch or base tag in place.
+	tmp, err := os.MkdirTemp("", "en7523ctl-migrate-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	var patches []string
+	if m.Cfg.PatcherSource == 0 {
+		base, err := m.versionedBase(ctx, repo, kernelPatchRef)
+		if err != nil {
+			return err
+		}
+		patches, err = m.stageSeries(ctx, repo, base, kernelPatchRef, tmp)
+		if err != nil {
+			return err
+		}
+	}
+	// Unlike the former separate checkout, an in-place rebuild replaces the
+	// source branch. Keep it reachable if a later patch or push fails.
+	quiet := *m.Runner
+	quiet.Stderr = io.Discard
+	if tip, err := quiet.GitOutput(ctx, repo, "rev-parse", "--verify", kernelPatchRef); err == nil {
+		backup := "refs/en7523ctl/previous-" + rand.Text()
+		if err := m.Runner.Git(ctx, repo, "update-ref", backup, tip); err != nil {
+			return err
+		}
+		defer func() {
+			if runErr != nil {
+				fmt.Fprintf(os.Stderr, "Migration failed; previous %s retained at %s\n", PatchBranch, backup)
+			} else {
+				runErr = m.Runner.Git(ctx, repo, "update-ref", "-d", backup)
+			}
+		}()
+	}
+
 	if !m.Cfg.IgnoreGeneric {
-		if err := m.prepareBaseBranch(ctx, backport, "v"+v.Full); err != nil {
+		if err := m.prepareBaseBranch(ctx, repo, "v"+v.Full); err != nil {
 			return err
 		}
 		for _, kind := range []string{"backport", "pending", "hack"} {
 			dir := filepath.Join(m.OpenWrtPath(), "target/linux/generic", kind+"-"+v.PatchVersion)
-			if err := m.applyPatchDir(ctx, backport, dir, true); err != nil {
+			if err := m.applyPatchDir(ctx, repo, dir, true); err != nil {
 				return err
 			}
 		}
 		filesDir := filepath.Join(m.OpenWrtPath(), "target/linux/generic/files")
 		if _, err := os.Stat(filesDir); err == nil {
-			if err := copyTree(filesDir, backport); err != nil {
+			if err := copyTree(filesDir, repo); err != nil {
 				return err
 			}
-			if err := m.Runner.Git(ctx, backport, "add", "-A"); err != nil {
+			if err := m.Runner.Git(ctx, repo, "add", "-A"); err != nil {
 				return err
 			}
-			staged, err := m.Runner.GitOutput(ctx, backport, "diff", "--cached", "--name-only")
+			staged, err := m.Runner.GitOutput(ctx, repo, "diff", "--cached", "--name-only")
 			if err != nil {
 				return err
 			}
 			if staged != "" {
-				if err := m.Runner.Git(ctx, backport, "commit", "-m", "Generic Files"); err != nil {
+				if err := m.Runner.Git(ctx, repo, "commit", "-m", "Generic Files"); err != nil {
 					return err
 				}
 			}
 		}
 		targetDir := filepath.Join(m.OpenWrtPath(), "target/linux/airoha", "patches-"+v.PatchVersion)
-		if err := m.applyPatchDir(ctx, backport, targetDir, true); err != nil {
+		if err := m.applyPatchDir(ctx, repo, targetDir, true); err != nil {
 			return err
 		}
 	}
 
 	marker := openWrtBaseRef("v" + v.Full)
 	if !m.Cfg.IgnoreGeneric {
-		if err := m.Runner.Git(ctx, backport, "update-ref", marker, "HEAD"); err != nil {
+		if err := m.Runner.Git(ctx, repo, "update-ref", marker, "HEAD"); err != nil {
 			return err
 		}
 	} else {
-		marker, err = m.versionedBase(ctx, backport, kernelPatchRef)
+		marker, err = m.versionedBase(ctx, repo, kernelPatchRef)
 		if err != nil {
 			return err
 		}
@@ -484,11 +530,16 @@ func (m *Manager) Run(ctx context.Context) error {
 
 	switch m.Cfg.PatcherSource {
 	case 0:
-		if err := m.migrateFromKernel(ctx, backport); err != nil {
+		if err := m.Runner.Git(ctx, repo, "switch", "-C", PatchBranch, marker); err != nil {
 			return err
 		}
+		for _, patch := range patches {
+			if err := m.applyPatch(ctx, repo, patch); err != nil {
+				return err
+			}
+		}
 	case 1:
-		if err := m.migrateFromOpenWrtPatches(ctx, backport, v.PatchVersion); err != nil {
+		if err := m.migrateFromOpenWrtPatches(ctx, repo, v.PatchVersion); err != nil {
 			return err
 		}
 	default:
@@ -496,25 +547,15 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 
 	if m.Cfg.KernelRepository != "" {
-		if err := m.Runner.Git(ctx, backport, "remote", "set-url", "origin", m.Cfg.KernelRepository); err != nil {
-			return err
-		}
-	}
-	if m.Cfg.RewriteHistory {
-		r := *m.Runner
-		r.Env = append(r.Env, "FILTER_BRANCH_SQUELCH_WARNING=1")
-		if err := r.Git(ctx, backport, "filter-branch", "-f", "--tag-name-filter", "cat", "--", kernelPatchRef); err != nil {
+		if err := m.Runner.Git(ctx, repo, "remote", "set-url", "origin", m.Cfg.KernelRepository); err != nil {
 			return err
 		}
 	}
 	if m.Cfg.Push {
-		if err := m.Runner.Git(ctx, backport, "push", "-f", "origin", kernelPatchRef, marker); err != nil {
+		if err := m.Runner.Git(ctx, repo, "push", "-f", "origin", kernelPatchRef, marker); err != nil {
 			return err
 		}
-		if err := m.Runner.Git(ctx, backport, "push", "--tags"); err != nil {
-			return err
-		}
-		if err := m.SyncKernels(ctx); err != nil {
+		if err := m.Runner.Git(ctx, repo, "push", "--tags"); err != nil {
 			return err
 		}
 		out := filepath.Join(m.OpenWrtPath(), "target/linux/airoha", "patches-"+v.PatchVersion)
@@ -529,14 +570,30 @@ func (m *Manager) prepareBaseBranch(ctx context.Context, repo, tag string) error
 	if tag == "" {
 		return errors.New("kernel tag is empty")
 	}
-	if _, err := m.Runner.GitOutput(ctx, repo, "rev-parse", "--verify", "refs/tags/"+tag+"^{commit}"); err != nil {
-		return fmt.Errorf("required kernel tag %s is unavailable: %w", tag, err)
+	// A private fetch ref leaves upstream tags intact, including signed tags.
+	// Fetch even in existing checkouts so switching OpenWrt versions works.
+	fetched := "refs/en7523ctl/upstream-" + rand.Text()
+	if err := m.Runner.Git(ctx, repo, "fetch", "-u", "--no-tags", m.Cfg.KernelRepositoryUpstream, "refs/tags/"+tag+":"+fetched, "--depth", "2"); err != nil {
+		return err
 	}
-
-	// -C creates the branch when absent or resets the existing branch to the
-	// exact kernel tag. This avoids inheriting whichever HEAD happened to be
-	// checked out in an already existing backport repository.
-	return m.Runner.Git(ctx, repo, "switch", "-C", PatchBranch, "refs/tags/"+tag)
+	parent := fetched + "~1"
+	if _, err := m.Runner.GitOutput(ctx, repo, "rev-parse", "--verify", parent+"^{commit}"); err != nil {
+		return fmt.Errorf("kernel tag %s must have a parent for the orphan base: %w", tag, err)
+	}
+	branch := "en7523ctl-base-" + rand.Text()
+	if err := m.Runner.Git(ctx, repo, "checkout", "--orphan", branch, parent); err != nil {
+		return err
+	}
+	if err := m.Runner.Git(ctx, repo, "commit", "-C", parent); err != nil {
+		return err
+	}
+	if err := m.Runner.Git(ctx, repo, "cherry-pick", fetched+"^{commit}"); err != nil {
+		return err
+	}
+	if err := m.Runner.Git(ctx, repo, "branch", "-M", PatchBranch); err != nil {
+		return err
+	}
+	return m.Runner.Git(ctx, repo, "update-ref", "-d", fetched)
 }
 
 func (m *Manager) applyPatchDir(ctx context.Context, repo, dir string, skipGenerated bool) error {
@@ -563,44 +620,14 @@ func (m *Manager) applyPatchDir(ctx context.Context, repo, dir string, skipGener
 	return nil
 }
 
-func (m *Manager) migrateFromKernel(ctx context.Context, backport string) error {
-	fmt.Println("Migrating airoha_all from the main kernel")
-	sourceBase, err := m.versionedBase(ctx, m.MainKernelPath(), kernelPatchRef)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp("", "en7523ctl-migrate-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
-	patches, err := m.stageSeries(ctx, m.MainKernelPath(), sourceBase, kernelPatchRef, tmp)
-	if err != nil {
-		return err
-	}
-	marker, err := m.versionedBase(ctx, backport, kernelPatchRef)
-	if err != nil {
-		return err
-	}
-	if err := m.Runner.Git(ctx, backport, "switch", "-C", PatchBranch, marker); err != nil {
-		return err
-	}
-	for _, patch := range patches {
-		if err := m.applyPatch(ctx, backport, patch); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m *Manager) migrateFromOpenWrtPatches(ctx context.Context, backport, version string) error {
+func (m *Manager) migrateFromOpenWrtPatches(ctx context.Context, repo, version string) error {
 	dir := filepath.Join(m.OpenWrtPath(), "target/linux/airoha", "patches-"+version)
-	marker, err := m.versionedBase(ctx, backport, kernelPatchRef)
+	marker, err := m.versionedBase(ctx, repo, kernelPatchRef)
 	if err != nil {
 		return err
 	}
-	if err := m.Runner.Git(ctx, backport, "switch", "-C", PatchBranch, marker); err != nil {
+	if err := m.Runner.Git(ctx, repo, "switch", "-C", PatchBranch, marker); err != nil {
 		return err
 	}
-	return m.applySelectedPatches(ctx, backport, dir, isGeneratedPatch)
+	return m.applySelectedPatches(ctx, repo, dir, isGeneratedPatch)
 }

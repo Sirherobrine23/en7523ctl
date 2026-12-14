@@ -4,7 +4,6 @@
     "kernel_repository": "https://sirherobrine23.com.br/airoha_en7523/kernel.git",
     "kernel_repository_upstream": "https://github.com/gregkh/linux.git",
     "main_kernel": "linux",
-    "backport_kernel": "linux_backport",
     "openwrt": "openwrt",
     "u_boot": "u-boot",
     "u_boot_repository_upstream": "https://github.com/u-boot/u-boot.git",
@@ -12,7 +11,6 @@
     "patcher_source": 0,
     "ignore_generic": false,
     "push": false,
-    "rewrite_history": false,
     "manual_shell": true
   },
   "daemon": {

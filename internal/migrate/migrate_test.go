@@ -247,39 +247,52 @@ func TestExportPatchSeriesPrefersAllBranch(t *testing.T) {
 	}
 }
 
-func TestPrepareBaseBranchUsesExactTag(t *testing.T) {
+func TestPrepareBaseBranchUsesOrphanAtExactUpstreamTag(t *testing.T) {
 	ctx := context.Background()
-	repo := t.TempDir()
-	runGitTest(t, repo, "init", "-q")
-	runGitTest(t, repo, "config", "user.name", "Test")
-	runGitTest(t, repo, "config", "user.email", "test@example.com")
-
-	if err := os.WriteFile(filepath.Join(repo, "version"), []byte("tagged\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGitTest(t, repo, "add", "version")
-	runGitTest(t, repo, "commit", "-q", "-m", "tagged")
-	tagged := runGitTest(t, repo, "rev-parse", "HEAD")
+	root := t.TempDir()
+	upstream := filepath.Join(root, "upstream")
+	initSeriesRepo(t, upstream)
+	writeSeriesFile(t, filepath.Join(upstream, "version"), []byte("parent\n"))
+	runGitTest(t, upstream, "add", "version")
+	runGitTest(t, upstream, "commit", "-qm", "parent")
+	parent := runGitTest(t, upstream, "rev-parse", "HEAD")
+	writeSeriesFile(t, filepath.Join(upstream, "version"), []byte("tagged\n"))
+	runGitTest(t, upstream, "add", "version")
+	runGitTest(t, upstream, "commit", "-qm", "Linux 6.12.1")
+	runGitTest(t, upstream, "-c", "tag.gpgSign=false", "tag", "-a", "v6.12.1", "-m", "release")
+	tagged := runGitTest(t, upstream, "rev-parse", "HEAD^{tree}")
+	writeSeriesFile(t, filepath.Join(upstream, "version"), []byte("newer\n"))
+	runGitTest(t, upstream, "add", "version")
+	runGitTest(t, upstream, "commit", "-qm", "newer")
+	repo := filepath.Join(root, "linux")
+	initSeriesRepo(t, repo)
+	runGitTest(t, repo, "branch", "-M", PatchBranch)
+	// A stale local tag must neither choose the base nor be overwritten.
 	runGitTest(t, repo, "tag", "v6.12.1")
-
-	if err := os.WriteFile(filepath.Join(repo, "version"), []byte("newer\n"), 0o644); err != nil {
-		t.Fatal(err)
+	localTag := runGitTest(t, repo, "rev-parse", "refs/tags/v6.12.1")
+	m := testManager(config.MigrationConfig{KernelRepositoryUpstream: "file://" + upstream})
+	for i := 0; i < 2; i++ {
+		if err := m.prepareBaseBranch(ctx, repo, "v6.12.1"); err != nil {
+			t.Fatal(err)
+		}
+		if got := runGitTest(t, repo, "branch", "--show-current"); got != PatchBranch {
+			t.Fatalf("branch=%q", got)
+		}
+		if got := runGitTest(t, repo, "rev-parse", "HEAD^{tree}"); got != tagged {
+			t.Fatalf("tree=%s tagged=%s", got, tagged)
+		}
+		if got := runGitTest(t, repo, "rev-list", "--count", "HEAD"); got != "2" {
+			t.Fatalf("history has %s commits, want 2", got)
+		}
+		if got := runGitTest(t, repo, "log", "-1", "--format=%B", "HEAD~1"); got != runGitTest(t, upstream, "log", "-1", "--format=%B", parent) {
+			t.Fatalf("root message=%q", got)
+		}
 	}
-	runGitTest(t, repo, "add", "version")
-	runGitTest(t, repo, "commit", "-q", "-m", "newer")
-
-	m := New(config.MigrationConfig{})
-	m.Runner.Stdout = io.Discard
-	m.Runner.Stderr = io.Discard
-	if err := m.prepareBaseBranch(ctx, repo, "v6.12.1"); err != nil {
-		t.Fatal(err)
+	if got := runGitTest(t, repo, "rev-parse", "refs/tags/v6.12.1"); got != localTag {
+		t.Fatal("local upstream tag changed")
 	}
-
-	if got := runGitTest(t, repo, "branch", "--show-current"); got != PatchBranch {
-		t.Fatalf("branch=%q", got)
-	}
-	if got := runGitTest(t, repo, "rev-parse", "HEAD"); got != tagged {
-		t.Fatalf("HEAD=%s tagged=%s", got, tagged)
+	if got := runGitTest(t, repo, "for-each-ref", "--format=%(refname)", "refs/en7523ctl/"); got != "" {
+		t.Fatalf("temporary refs remain: %s", got)
 	}
 }
 
