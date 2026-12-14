@@ -6,6 +6,9 @@
     "type": "git",
     "url": "https://sirherobrine23.com.br/airoha_en7523/en7523ctl.git"
   },
+  "engines": {
+    "node": ">=26.0.0"
+  },
   "license": "ISC",
   "author": "Matheus Sampaio Queiroga <me@sirherobrine23.com.br>",
   "dependencies": {

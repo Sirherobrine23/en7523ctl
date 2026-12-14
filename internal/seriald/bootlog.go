@@ -14,16 +14,18 @@ import (
 
 const (
 	rebootMarkerSecureKey = iota
+	rebootMarkerDramType
 	rebootMarkerDRAMC
+	rebootMarkerDRAMCSpaced
 )
 
 var (
 	// TODO: Move to the serial port configuration.
 	rebootMarkers = [][]byte{
-		[]byte("Secure key does not exist"),
-		[]byte("dram_type = 4, speed = 1866"),
-		[]byte("EN7523DRAMC"),
-		[]byte("EN7523 DRAMC"),
+		rebootMarkerSecureKey:   []byte("Secure key does not exist"),
+		rebootMarkerDramType:    []byte("dram_type = 4, speed = 1866"),
+		rebootMarkerDRAMC:       []byte("EN7523DRAMC"),
+		rebootMarkerDRAMCSpaced: []byte("EN7523 DRAMC"),
 		[]byte("NOTICE:  BL21: v2.10.0  (release):OpenWrt v2.10-5 (en7523-bl2)"),
 		[]byte("BGA IC"),
 		[]byte("QFP IC"),
@@ -131,7 +133,8 @@ func (w *bootLogWriter) writeAt(data []byte, now time.Time) error {
 }
 
 func (w *bootLogWriter) shouldSplit(markerIndex int, now time.Time) bool {
-	if markerIndex != rebootMarkerDRAMC || w.lastMarker != rebootMarkerSecureKey || w.lastMarkerAt.IsZero() {
+	isDRAMCCompanion := markerIndex == rebootMarkerDRAMC || markerIndex == rebootMarkerDRAMCSpaced || markerIndex == rebootMarkerDramType
+	if !isDRAMCCompanion || w.lastMarker != rebootMarkerSecureKey || w.lastMarkerAt.IsZero() {
 		return true
 	}
 	if now.Before(w.lastMarkerAt) {

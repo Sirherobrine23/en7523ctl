@@ -79,6 +79,7 @@ var app = &cli.Command{
 		serverCmd,
 		serialCmd,
 		tftpCmd,
+		netbootCmd,
 		mcpCmd,
 		portsCmd,
 		consoleCmd,

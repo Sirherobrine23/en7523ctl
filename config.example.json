@@ -57,6 +57,18 @@
     "single_port": false,
     "anticipate": 0
   },
+  "netboot": {
+    "enabled": false,
+    "listen": "0.0.0.0:67",
+    "interface": "eth0",
+    "server_ip": "192.168.1.10",
+    "netmask": "255.255.255.0",
+    "range_start": "192.168.1.100",
+    "range_end": "192.168.1.200",
+    "lease_time": "10m",
+    "boot_file": "openwrt-ramips-mt7621-mikrotik_routerboard-760igs-initramfs-kernel.bin",
+    "log_packets": false
+  },
   "web": {
     "enabled": true,
     "listen": "127.0.0.1:8080",

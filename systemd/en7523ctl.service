@@ -18,10 +18,10 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/log/en7523ctl
-# Required only when the TFTP server is enabled: binding UDP/69 needs the
-# capability, and receiving uploads needs the served tree to be writable.
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# Required for TFTP (UDP/69) and BOOTP/DHCP netboot (UDP/67); CAP_NET_RAW is
+# only needed when netboot.interface binds to a specific network interface.
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
 ReadWritePaths=/srv/tftp
 
 [Install]

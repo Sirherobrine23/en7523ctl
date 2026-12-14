@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/urfave/cli/v3"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/bootpd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/cmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
@@ -34,6 +35,14 @@ var serverCmd = &cli.Command{
 			Usage: "run only the serial collector and SSH server",
 		},
 		&cli.BoolFlag{
+			Name:  "netboot",
+			Usage: "start the BOOTP/DHCP netboot server even when netboot.enabled is false",
+		},
+		&cli.BoolFlag{
+			Name:  "no-netboot",
+			Usage: "disable the BOOTP/DHCP netboot server for this run",
+		},
+		&cli.BoolFlag{
 			Name:  "web",
 			Usage: "enable the web serial terminal for this run",
 		},
@@ -44,6 +53,7 @@ var serverCmd = &cli.Command{
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
 		showUartLog, forceTFTP, disableTFTP := c.Bool("show-uart-logs"), c.Bool("tftp"), c.Bool("no-tftp")
+		forceNetboot, disableNetboot := c.Bool("netboot"), c.Bool("no-netboot")
 		cfg, ok := cmd.ConfigConfig(ctx)
 		if !ok {
 			return fmt.Errorf("config not loaded")
@@ -72,41 +82,18 @@ var serverCmd = &cli.Command{
 		// skipped when the configuration or the command line asks for it.
 		var tftpServer *tftpd.Server
 		if tftpRunsWithDaemon(cfg.TFTP, forceTFTP, disableTFTP) {
-
-			required := forceTFTP || cfg.TFTP.ExplicitlyEnabled()
-			tftpServer, err := tftpd.New(cfg.TFTP)
-			if err == nil {
-				// The socket is bound before the SSH server starts, so a port that is
-				// unavailable is reported now instead of failing silently later.
-				err = tftpServer.Listen()
-			}
-			if err != nil {
-				if required {
-					return fmt.Errorf("tftp: %w", err)
-				}
-
-				hint := ""
-				switch {
-				case errors.Is(err, os.ErrPermission):
-					hint = "; binding a port below 1024 requires CAP_NET_BIND_SERVICE, or use a high port in tftp.listen"
-				case errors.Is(err, os.ErrNotExist):
-					hint = "; point tftp.root at an existing directory or set tftp.create_dirs"
-				}
-				log.Printf("tftp server not started: %v%s", err, hint)
-				goto endtftp
-			}
-
-			server.AttachTFTP(tftpServer)
-			go func() {
-				if err := tftpServer.Serve(ctx); err != nil && ctx.Err() == nil {
-					log.Printf("tftp server stopped: %v", err)
-				}
-			}()
-
+			tftpServer, err = startTFTP(ctx, cfg.TFTP, server, forceTFTP)
 			if err != nil {
 				return err
 			}
-		endtftp:
+		}
+
+		var netbootServer *bootpd.Server
+		if netbootRunsWithDaemon(cfg.Netboot, forceNetboot, disableNetboot) {
+			netbootServer, err = startNetboot(ctx, cfg.Netboot)
+			if err != nil {
+				return err
+			}
 		}
 
 		if !cfg.Web.Enabled && !cfg.Web.MCP.Enabled {
@@ -119,6 +106,7 @@ var serverCmd = &cli.Command{
 		}
 
 		httpServer.AttachTFTP(tftpServer)
+		httpServer.AttachNetboot(netbootServer)
 		runCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 
@@ -168,4 +156,24 @@ func startTFTP(ctx context.Context, cfg config.TFTPConfig, server *sshserver.Ser
 		}
 	}()
 	return tftpServer, nil
+}
+
+func startNetboot(ctx context.Context, cfg config.NetbootConfig) (*bootpd.Server, error) {
+	srv, err := bootpd.New(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("netboot: %w", err)
+	}
+	if err := srv.Listen(); err != nil {
+		hint := ""
+		if errors.Is(err, os.ErrPermission) {
+			hint = "; binding UDP/67 requires CAP_NET_BIND_SERVICE and binding to an interface requires CAP_NET_RAW"
+		}
+		return nil, fmt.Errorf("netboot: %w%s", err, hint)
+	}
+	go func() {
+		if err := srv.Serve(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("netboot server stopped: %v", err)
+		}
+	}()
+	return srv, nil
 }

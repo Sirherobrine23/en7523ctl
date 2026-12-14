@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	rootfs "sirherobrine23.com.br/airoha_en7523/en7523ctl"
+	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/bootpd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/modemcmd"
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/seriald"
@@ -27,9 +28,10 @@ import (
 )
 
 type Server struct {
-	cfg  config.WebConfig
-	hub  *seriald.Hub
-	tftp *tftpd.Server
+	cfg     config.WebConfig
+	hub     *seriald.Hub
+	tftp    *tftpd.Server
+	netboot *bootpd.Server
 
 	rootCtx context.Context
 	watches *watchManager
@@ -90,8 +92,15 @@ func loopbackListen(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// AttachTFTP exposes the daemon TFTP server to MCP read-only inspection tools.
+// AttachTFTP exposes the daemon TFTP server to MCP read-only inspection tools
+// and netboot temporary file overrides.
 func (s *Server) AttachTFTP(server *tftpd.Server) { s.tftp = server }
+
+// AttachNetboot exposes the daemon BOOTP/DHCP server to the HTTP API.
+func (s *Server) AttachNetboot(server *bootpd.Server) { s.netboot = server }
+
+// Handler returns the configured HTTP handler for the web/API server.
+func (s *Server) Handler() http.Handler { return s.handler() }
 
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
@@ -106,6 +115,9 @@ func (s *Server) handler() http.Handler {
 		mux.HandleFunc("POST /api/ports/{name}/write", s.auth(s.handleWrite))
 		mux.HandleFunc("POST /api/ports/{name}/transfer/send", s.auth(s.handleTransferSend))
 		mux.HandleFunc("POST /api/ports/{name}/transfer/receive", s.auth(s.handleTransferReceive))
+		mux.HandleFunc("GET /api/netboot", s.auth(s.handleNetbootStatus))
+		mux.HandleFunc("PUT /api/netboot/file", s.auth(s.handleNetbootSetFile))
+		mux.HandleFunc("DELETE /api/netboot/file", s.auth(s.handleNetbootResetFile))
 		mux.Handle("GET /src/node_modules/", http.StripPrefix("/src/node_modules", http.FileServerFS(rootfs.NodeModules)))
 		// Keep the static fallback less specific than MCP in both path and method.
 		mux.Handle("/", http.FileServerFS(rootfs.StaticFolder))

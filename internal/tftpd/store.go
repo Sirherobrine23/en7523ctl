@@ -3,15 +3,21 @@ package tftpd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"sirherobrine23.com.br/airoha_en7523/en7523ctl/internal/config"
 )
+
+// ErrOverrideTooLarge is returned when a temporary TFTP file override exceeds
+// the configured maximum size.
+var ErrOverrideTooLarge = errors.New("override file exceeds maximum allowed size")
 
 // maxWalkEntries bounds a recursive lookup so a request cannot make the daemon
 // traverse an unexpectedly large tree.
@@ -25,6 +31,9 @@ type store struct {
 	searchDirs []string
 	recursive  bool
 	maxDepth   int
+
+	overrideMu sync.RWMutex
+	overrides  map[string]string
 }
 
 func newStore(cfg config.TFTPConfig) (*store, error) {
@@ -57,6 +66,7 @@ func newStore(cfg config.TFTPConfig) (*store, error) {
 		uploadDir: uploadDir,
 		recursive: cfg.RecursiveEnabled(),
 		maxDepth:  cfg.MaxLookupDepth,
+		overrides: make(map[string]string),
 	}
 	if s.maxDepth <= 0 {
 		s.maxDepth = 8
@@ -128,6 +138,12 @@ func (s *store) ResolveRead(name string) (string, error) {
 	clean, err := cleanRequestName(name)
 	if err != nil {
 		return "", err
+	}
+
+	if overridePath, ok := s.lookupOverride(clean); ok {
+		if info, err := os.Stat(overridePath); err == nil && info.Mode().IsRegular() {
+			return overridePath, nil
+		}
 	}
 
 	for _, dir := range s.searchDirs {
@@ -241,4 +257,94 @@ func (s *store) Display(path string) string {
 		return filepath.Join(filepath.Base(dir), rel)
 	}
 	return path
+}
+
+func (s *store) lookupOverride(clean string) (string, bool) {
+	s.overrideMu.RLock()
+	defer s.overrideMu.RUnlock()
+	p, ok := s.overrides[clean]
+	return p, ok
+}
+
+// SetTempOverride writes r to a daemon-owned temporary file and registers it to
+// be served when a TFTP client requests name, without touching tftp.root or
+// search_dirs. Any previous temporary override for the same name is removed.
+func (s *store) SetTempOverride(name string, r io.Reader, maxBytes int64) (string, int64, error) {
+	clean, err := cleanRequestName(name)
+	if err != nil {
+		return "", 0, err
+	}
+	tmp, err := os.CreateTemp("", "en7523ctl-tftp-*")
+	if err != nil {
+		return "", 0, fmt.Errorf("create temporary tftp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	src := r
+	if maxBytes > 0 {
+		src = io.LimitReader(r, maxBytes+1)
+	}
+	written, err := io.Copy(tmp, src)
+	if err != nil {
+		return "", 0, fmt.Errorf("write temporary tftp file: %w", err)
+	}
+	if maxBytes > 0 && written > maxBytes {
+		return "", 0, fmt.Errorf("%w (%d bytes)", ErrOverrideTooLarge, maxBytes)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, fmt.Errorf("close temporary tftp file: %w", err)
+	}
+
+	s.overrideMu.Lock()
+	oldPath := s.overrides[clean]
+	s.overrides[clean] = tmpPath
+	s.overrideMu.Unlock()
+	keep = true
+
+	if oldPath != "" && oldPath != tmpPath {
+		_ = os.Remove(oldPath)
+	}
+	return clean, written, nil
+}
+
+// ClearOverride removes a temporary override for name and deletes its backing
+// temp file.
+func (s *store) ClearOverride(name string) {
+	clean, err := cleanRequestName(name)
+	if err != nil {
+		return
+	}
+	s.overrideMu.Lock()
+	oldPath, ok := s.overrides[clean]
+	if ok {
+		delete(s.overrides, clean)
+	}
+	s.overrideMu.Unlock()
+	if ok && oldPath != "" {
+		_ = os.Remove(oldPath)
+	}
+}
+
+// ClearAllOverrides removes every temporary override and deletes its backing
+// temp file.
+func (s *store) ClearAllOverrides() {
+	s.overrideMu.Lock()
+	paths := make([]string, 0, len(s.overrides))
+	for k, p := range s.overrides {
+		paths = append(paths, p)
+		delete(s.overrides, k)
+	}
+	s.overrideMu.Unlock()
+	for _, p := range paths {
+		if p != "" {
+			_ = os.Remove(p)
+		}
+	}
 }

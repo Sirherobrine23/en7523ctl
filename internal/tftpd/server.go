@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -143,6 +144,18 @@ func (s *Server) Engine() string {
 // possible to check a lookup before a device tries to boot from it.
 func (s *Server) Find(name string) (string, error) { return s.files.ResolveRead(name) }
 
+// SetTempOverride stores r in a temporary file and serves it under name without
+// modifying tftp.root or search_dirs.
+func (s *Server) SetTempOverride(name string, r io.Reader, maxBytes int64) (string, int64, error) {
+	return s.files.SetTempOverride(name, r, maxBytes)
+}
+
+// ClearOverride removes a previously registered temporary override for name.
+func (s *Server) ClearOverride(name string) { s.files.ClearOverride(name) }
+
+// ClearAllOverrides removes all temporary overrides and deletes their files.
+func (s *Server) ClearAllOverrides() { s.files.ClearAllOverrides() }
+
 // Writable reports whether write requests are accepted.
 func (s *Server) Writable() bool { return s.cfg.Writable }
 
@@ -190,6 +203,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		return errors.New("tftp server is not listening")
 	}
 	defer s.conn.Close()
+	defer s.files.ClearAllOverrides()
 
 	mode := "read-only"
 	if s.cfg.Writable {

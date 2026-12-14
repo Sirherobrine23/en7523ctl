@@ -13,7 +13,7 @@ endif
 build: _nodemodules
 	go build -v -trimpath -o $(BINARY) ./cmd/en7523ctl
 
-test:
+test: _nodemodules
 	go test ./...
 
 vet:
@@ -29,7 +29,7 @@ install: format build
 	install -Dm0755 $(BINARY) $(DESTDIR)$(PREFIX)/bin/$(BINARY)
 
 setcap:
-	sudo setcap 'cap_net_bind_service=+ep' $(DESTDIR)$(PREFIX)/bin/$(BINARY)
+	sudo setcap 'cap_net_bind_service,cap_net_raw=+ep' $(DESTDIR)$(PREFIX)/bin/$(BINARY)
 
 clean:
 	@rm -f $(BINARY)

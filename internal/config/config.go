@@ -13,6 +13,7 @@ type Config struct {
 	Migration MigrationConfig `json:"migration"`
 	Daemon    DaemonConfig    `json:"daemon"`
 	TFTP      TFTPConfig      `json:"tftp"`
+	Netboot   NetbootConfig   `json:"netboot"`
 	Web       WebConfig       `json:"web"`
 }
 
@@ -83,6 +84,22 @@ type TFTPConfig struct {
 	Retries         int      `json:"retries"`
 	SinglePort      bool     `json:"single_port"`
 	Anticipate      int      `json:"anticipate"`
+}
+
+// NetbootConfig describes the built-in BOOTP/DHCP server used to hand out an
+// IP address and boot filename (e.g. initramfs image) to devices such as
+// MikroTik RouterBOOT or U-Boot clients.
+type NetbootConfig struct {
+	Enabled    bool     `json:"enabled"`
+	Listen     string   `json:"listen"`
+	Interface  string   `json:"interface"`
+	ServerIP   string   `json:"server_ip"`
+	Netmask    string   `json:"netmask"`
+	RangeStart string   `json:"range_start"`
+	RangeEnd   string   `json:"range_end"`
+	LeaseTime  Duration `json:"lease_time"`
+	BootFile   string   `json:"boot_file"`
+	LogPackets bool     `json:"log_packets"`
 }
 
 // Engine names accepted by tftp.engine.
@@ -197,6 +214,15 @@ func Default() *Config {
 			BlockSize:      1428,
 			Timeout:        Duration{2 * time.Second},
 			Retries:        5,
+		},
+		Netboot: NetbootConfig{
+			Enabled:    false,
+			Listen:     "0.0.0.0:67",
+			ServerIP:   "192.168.1.10",
+			Netmask:    "255.255.255.0",
+			RangeStart: "192.168.1.100",
+			RangeEnd:   "192.168.1.200",
+			LeaseTime:  Duration{10 * time.Minute},
 		},
 	}
 }
@@ -325,6 +351,21 @@ func (c *Config) Normalize() {
 	}
 	if c.TFTP.MaxFileSize < 0 {
 		c.TFTP.MaxFileSize = 0
+	}
+	if c.Netboot.Listen == "" {
+		c.Netboot.Listen = "0.0.0.0:67"
+	}
+	if c.Netboot.Netmask == "" {
+		c.Netboot.Netmask = "255.255.255.0"
+	}
+	if c.Netboot.RangeStart == "" {
+		c.Netboot.RangeStart = "192.168.1.100"
+	}
+	if c.Netboot.RangeEnd == "" {
+		c.Netboot.RangeEnd = "192.168.1.200"
+	}
+	if c.Netboot.LeaseTime.Duration <= 0 {
+		c.Netboot.LeaseTime.Duration = 10 * time.Minute
 	}
 	for i := range c.Daemon.Ports {
 		p := &c.Daemon.Ports[i]

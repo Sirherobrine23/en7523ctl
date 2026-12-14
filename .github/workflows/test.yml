@@ -16,8 +16,12 @@ jobs:
         with:
           cache: true
           go-version-file: ./go.mod
-      - run: go mod download
+      - uses: actions/setup-node@v5
+        with:
+          check-latest: true
+          node-version-file: ./package.json
 
+      - run: go mod download
       - run: make test
       - run: make vet
       - run: make build
